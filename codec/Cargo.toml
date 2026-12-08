@@ -9,4 +9,5 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+reed-solomon = "0.2.1"
 sha2 = "0.11.3"

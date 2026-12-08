@@ -112,6 +112,7 @@ name = "codec"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "reed-solomon",
  "sha2",
 ]
 
@@ -206,6 +207,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "reed-solomon"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13de68c877a77f35885442ac72c8beb7c2f0b09380c43b734b9d63d1db69ee54"
 
 [[package]]
 name = "sha2"
