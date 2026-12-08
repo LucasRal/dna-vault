@@ -32,7 +32,9 @@ const (
 	RecoveryRequested Status = "recovery_requested"
 	// Restored: the file was decoded, its checksum matched, it can be downloaded.
 	Restored Status = "restored"
-	// Failed: a step failed. Nothing leaves this status.
+	// Failed: a step before vaulting failed. Nothing leaves this status.
+	// A failed recovery does not fail the package: it goes back to Vaulted,
+	// and the outcome is kept on the recovery request.
 	Failed Status = "failed"
 )
 
@@ -48,7 +50,7 @@ var moves = map[Status][]Status{
 	AwaitingWrite:     {Written, Failed},
 	Written:           {Vaulted, Failed},
 	Vaulted:           {RecoveryRequested},
-	RecoveryRequested: {Restored, Failed},
+	RecoveryRequested: {Restored, Vaulted},
 	Restored:          {RecoveryRequested},
 	Failed:            {},
 }

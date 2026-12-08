@@ -174,6 +174,9 @@ paths:
         Allowed when the package is `vaulted` or `restored`. The package moves
         to `recovery_requested` and a read job is queued for the lab. Nothing is
         read until an operator approves it in the lab.
+
+        If the recovery fails (the operator refuses, or the read is too damaged
+        to decode), the package returns to `vaulted` and can be requested again.
       security:
         - customerToken: []
       responses:
@@ -351,8 +354,11 @@ paths:
       operationId: failLabJob
       summary: Report that the job failed or was refused
       description: |
-        Used when the operator refuses the job or the lab cannot do it. The
-        package moves to `failed` with the given reason.
+        Used when the operator refuses the job or the lab cannot do it.
+
+        For a write job, the package moves to `failed` with the given reason.
+        For a read job, the recovery request is marked `failed` with the given
+        reason and the package returns to `vaulted`.
       security:
         - labToken: []
       requestBody:
@@ -432,7 +438,11 @@ components:
         - `vaulted`: verified, and the platform deleted its copies.
         - `recovery_requested`: the customer asked for the file back.
         - `restored`: recovered and verified; ready to download.
-        - `failed`: a step failed; see `failure_reason`.
+        - `failed`: a step before vaulting failed; see `failure_reason`.
+
+        A recovery that fails does not fail the package. The package returns to
+        `vaulted`, since the DNA is still stored, and the outcome is on
+        `latest_recovery`.
       enum:
         - uploaded
         - encoded
@@ -476,7 +486,9 @@ components:
           $ref: "#/components/schemas/PackageStatus"
         failure_reason:
           type: [string, "null"]
-          description: Why it failed. Null unless the status is `failed`.
+          description: |
+            Why it failed. Null unless the status is `failed`. For a failed
+            recovery, see `latest_recovery.failure_reason`.
         strand_count:
           type: [integer, "null"]
           minimum: 0

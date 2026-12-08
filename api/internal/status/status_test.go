@@ -23,12 +23,12 @@ var allowedMoves = []move{
 	{Written, Vaulted},            // read-back verified; platform copies purged
 	{Vaulted, RecoveryRequested},  // the customer asks for the file
 	{RecoveryRequested, Restored}, // decoded and checksum matched
+	{RecoveryRequested, Vaulted},  // the recovery failed; the DNA is still safe
 	{Restored, RecoveryRequested}, // the DNA is still there: ask again
-	{Uploaded, Failed},            // "failed at any step" of the work...
+	{Uploaded, Failed},            // a step before vaulting failed...
 	{Encoded, Failed},             //
 	{AwaitingWrite, Failed},       //
-	{Written, Failed},             //
-	{RecoveryRequested, Failed},   // ...including a decode that cannot repair
+	{Written, Failed},             // ...and only those steps can fail a package
 }
 
 func TestCanMoveForEveryPair(t *testing.T) {
@@ -70,10 +70,23 @@ func TestNoStatusMovesToItself(t *testing.T) {
 	}
 }
 
-func TestVaultedAndFailedCannotFailOrContinue(t *testing.T) {
-	// A vaulted package has no work in progress, so nothing can fail.
-	if CanMove(Vaulted, Failed) {
-		t.Error("a vaulted package must not move to failed")
+func TestAFailedRecoveryReturnsToVaultedNotFailed(t *testing.T) {
+	// The outcome of a recovery is stored on the recovery request. The package
+	// itself goes back to vaulted: the DNA is intact and can be read again.
+	if !CanMove(RecoveryRequested, Vaulted) {
+		t.Error("a failed recovery must return the package to vaulted")
+	}
+	if CanMove(RecoveryRequested, Failed) {
+		t.Error("a failed recovery must not fail the package")
+	}
+}
+
+func TestOnceVaultedAPackageCanNeverFail(t *testing.T) {
+	// `failed` is only for the steps before vaulting.
+	for _, from := range []Status{Vaulted, RecoveryRequested, Restored} {
+		if CanMove(from, Failed) {
+			t.Errorf("%q must not move to failed", from)
+		}
 	}
 	// Failed is the end: nothing leaves it.
 	for _, to := range All() {

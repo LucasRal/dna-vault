@@ -26,7 +26,9 @@ CREATE TABLE packages (
     -- Where the package is in its lifecycle. The allowed moves are in the Go
     -- package api/internal/status; a test keeps this list and that one equal.
     status          text        NOT NULL DEFAULT 'uploaded',
-    -- Why it failed, in words for people. Only set when status is 'failed'.
+    -- Why it failed, in words for people. Only set when status is 'failed',
+    -- which can only happen before vaulting. A failed recovery is recorded on
+    -- its recovery_requests row and the package goes back to 'vaulted'.
     failure_reason  text,
     -- The number of DNA strands in the design. Known once encoded.
     strand_count    integer     CHECK (strand_count >= 0),
@@ -56,7 +58,9 @@ CREATE TABLE packages (
 CREATE INDEX packages_owner_created_idx ON packages (owner, created_at DESC);
 
 -- recovery_requests: one row each time a customer asks for a file back.
--- A package can be recovered more than once; each attempt keeps its outcome.
+-- A package can be recovered more than once; each attempt keeps its outcome
+-- here. A failed attempt does not fail the package: the DNA is still in the
+-- vault, so the package returns to 'vaulted' and can be requested again.
 CREATE TABLE recovery_requests (
     id              uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     -- The package to recover. Deleting a package deletes its requests.
@@ -74,7 +78,19 @@ CREATE TABLE recovery_requests (
     failure_reason  text,
     created_at      timestamptz NOT NULL DEFAULT now(),
     -- When it ended, successfully or not.
-    finished_at     timestamptz
+    finished_at     timestamptz,
+
+    -- The outcome is complete: a reason exactly when it failed, a file to
+    -- download only when it was restored, an end time exactly when it is over.
+    CONSTRAINT recovery_requests_failure_reason_when_failed CHECK (
+        (status = 'failed') = (failure_reason IS NOT NULL)
+    ),
+    CONSTRAINT recovery_requests_result_only_when_restored CHECK (
+        result_key IS NULL OR status = 'restored'
+    ),
+    CONSTRAINT recovery_requests_finished_when_over CHECK (
+        (status = 'requested') = (finished_at IS NULL)
+    )
 );
 
 -- The newest request of a package, for the package page.
