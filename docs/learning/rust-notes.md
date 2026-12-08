@@ -76,14 +76,31 @@ get the bytes without going through the `Ok` branch.
 
 First seen: `bases_to_bytes` returns `Result<Vec<u8>, CodecError>`.
 
-## Trait
+## Traits
 
-A trait is a behaviour a type can implement, like an interface. `Display` is the
-trait behind `{}` and `.to_string()`; we implement it for `CodecError` so errors
-have a message for people. `#[derive(Debug, PartialEq)]` asks the compiler to
-write the implementation of simple traits for us.
+A trait is a behaviour that a type promises to provide: a named set of functions,
+like an interface in TypeScript or Go. Unlike Go, the promise is explicit: you
+write `impl TheTrait for MyType` and fill in the functions.
 
-First seen: `impl std::fmt::Display for CodecError`.
+```rust
+impl std::fmt::Display for CodecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { ... }
+}
+```
+
+The point is that other code can rely on the promise without knowing the type:
+
+- `Display` is what `{}` and `.to_string()` call.
+- `Debug` is what `{:?}` and failed `assert_eq!` messages call.
+- `PartialEq` is what `==` calls.
+- `From` is what `?` calls (next entry).
+
+`#[derive(Debug, PartialEq)]` asks the compiler to write the simple ones for us.
+You can implement your own trait for someone else's type, or someone else's trait
+for your own type, but not someone else's trait for someone else's type.
+
+First seen: `impl std::fmt::Display for CodecError` (lesson 1.1), then
+`impl From<DecoderError> for CodecError` in `codec/src/ecc.rs` (lesson 1.3).
 
 ## Struct and impl
 
@@ -189,3 +206,77 @@ own program and sees only what is `pub`.
 
 `codec/tests/cli.rs` goes one step further and runs the real compiled program
 with `std::process::Command`, checking its exit code, stderr and files.
+
+## From
+
+`From` is a trait from the standard library with a single function:
+
+```rust
+trait From<T> {
+    fn from(value: T) -> Self;
+}
+```
+
+Implementing `From<A> for B` says "a B can be built from an A". We use it to turn
+the Reed-Solomon crate's error into ours:
+
+```rust
+impl From<DecoderError> for CodecError {
+    fn from(error: DecoderError) -> CodecError {
+        match error {
+            DecoderError::TooManyErrors => CodecError::TooManyErrors,
+        }
+    }
+}
+```
+
+Why it matters: when the error in a `?` expression is not the error type of the
+function, `?` looks for a `From` implementation and converts with it. So in
+`repair`, this line compiles although the two error types differ:
+
+```rust
+let repaired = decoder.correct(block, None)?; // DecoderError -> CodecError
+```
+
+It replaces the `map_err(..)` used in `main.rs`. Rule of thumb: `From` when the
+conversion is always the same, `map_err` when the message depends on the place
+(such as a file name).
+
+You get `.into()` for free: `let e: CodecError = decoder_error.into();`.
+
+First seen: `codec/src/ecc.rs` (lesson 1.3).
+
+## Constants
+
+```rust
+pub const DATA_LEN: usize = 191;
+pub const PARITY_LEN: usize = 64;
+pub const BLOCK_LEN: usize = DATA_LEN + PARITY_LEN;
+```
+
+A `const` is fixed at compile time. It always has an explicit type, is written in
+CAPITALS, can be computed from other constants, and can be used where a size must
+be known at compile time, as in `[0u8; DATA_LEN]`. A `let` is a value computed
+while the program runs.
+
+First seen: `FORMAT_VERSION` and `HEADER_LEN` in `header.rs`; explained with
+`DATA_LEN` in `codec/src/ecc.rs`.
+
+## Number types: why usize
+
+| Type | Use it for | Example |
+| --- | --- | --- |
+| `u8` | The value of one byte | the items of `Vec<u8>` |
+| `usize` | Every length and index in memory | `data.len()`, `block[i]`, `DATA_LEN` |
+| `u64` | A size written in a file or sent over a network | `Header.length` |
+
+`usize` is as wide as a memory address on the machine (64 bits on your Mac, 32 on
+some others). `len()` returns one and indexing accepts only one, so sizes used
+for slicing are `usize` to avoid conversions everywhere.
+
+A file format must not depend on the machine, so the header stores a `u64` and we
+convert at the boundary with `as u64` and `as usize`. Rust never converts between
+number types silently; `as` is always written out.
+
+First seen: `DATA_LEN: usize` in `codec/src/ecc.rs`; `data.len() as u64` in
+`header.rs`.
