@@ -63,6 +63,7 @@ repairing read errors with Reed-Solomon, and failing cleanly when it cannot.
 
 ## Open questions
 
-- [ ] Does the `reed-solomon` crate correct errors at unknown positions as
-      expected? Confirm with a test on day 1.
-- [ ] What is the measured failure threshold for the demo file size?
+- [x] Does the `reed-solomon` crate correct errors at unknown positions as
+      expected? Yes: proven by `codec/tests/reed_solomon_crate.rs` (lesson 1.3).
+- [x] What is the measured failure threshold? See `codec-threshold.md`: a
+      100 KB file always decoded up to 1.5% and always failed from 2.5%.
