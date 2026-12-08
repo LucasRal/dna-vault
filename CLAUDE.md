@@ -1,0 +1,50 @@
+# DNA vault
+
+A learning and demo prototype of a vault that stores encrypted files as DNA
+sequences. A file is encrypted in the browser, encoded into DNA letters
+(A, C, G, T), written to an isolated simulated lab after operator approval,
+purged from the platform, then recovered intact through injected read errors.
+
+The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
+
+## Architecture: three zones, one-way trust
+
+| Zone | Folder | Holds | Built with |
+| --- | --- | --- | --- |
+| Browser | `portal/` | The encryption key and the plain file | Next.js, TypeScript, Web Crypto |
+| Platform | `api/`, `codec/` | Orders, jobs, temporary encrypted files | Go API, PostgreSQL, Rust codec CLI |
+| Lab | `lab/` | The DNA sequences (the vault) | Go service with an operator page |
+
+- The portal sends only encrypted bytes to the API.
+- The codec is a command-line program (pure computation, no network). A Go
+  worker runs it.
+- Every arrow into the lab starts from the lab: it pulls its jobs from the API.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `make test` | Runs the Rust and Go tests |
+| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt` |
+| `make fmt` | Formats Rust and Go code |
+| `make e2e` | Runs `scripts/e2e.sh` (end-to-end check) |
+| `docker compose up -d` | Starts PostgreSQL (settings from `.env`, see `.env.example`) |
+
+## Non-negotiable rules
+
+1. Files are encrypted in the browser; the key never reaches the server.
+2. The lab always calls the platform; the platform never calls the lab.
+3. After vaulting, the platform deletes its copies of the file and the design.
+4. No write or read happens in the lab without operator approval.
+5. A failed decode is a failure; corrupted data is never delivered.
+6. Independent demo: no third-party company or product names anywhere in the
+   demo's content. Tool names (Rust, Go, PostgreSQL, Docker) are fine.
+
+## Working rules
+
+- Test before code: write the failing test first.
+- Done means `make test` and `make lint` pass.
+- Small changes, one step at a time.
+- One git branch per block (see the deliverables in `docs/plan.md`).
+- Every service runs in Docker, takes its settings from environment variables,
+  and is built for `linux/arm64` and `linux/amd64`.
