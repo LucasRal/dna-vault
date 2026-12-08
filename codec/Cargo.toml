@@ -8,3 +8,5 @@ publish = false
 # Cargo finds src/lib.rs (the library) and src/main.rs (the program) by itself.
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+sha2 = "0.11.3"

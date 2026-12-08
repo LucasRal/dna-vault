@@ -1,0 +1,109 @@
+//! Tests of the real program, run the way a person or the Go worker runs it.
+//!
+//! Files in `tests/` are "integration tests": each is compiled as a separate
+//! program that can only use the public parts of the codec.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Runs the compiled `codec` program with the given arguments.
+fn codec(args: &[&str]) -> std::process::Output {
+    // Cargo builds the program before the tests and puts its path in this
+    // variable at compile time.
+    Command::new(env!("CARGO_BIN_EXE_codec"))
+        .args(args)
+        .output()
+        .expect("the codec program starts")
+}
+
+/// A fresh, empty folder for one test, inside cargo's own temporary folder.
+fn work_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("the test folder can be created");
+    dir
+}
+
+#[test]
+fn encode_then_decode_gives_back_the_same_file() {
+    let dir = work_dir("cli_round_trip");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let restored = dir.join("restored.bin");
+    let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&original, &data).unwrap();
+
+    let encode = codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+    assert!(encode.status.success(), "encode failed: {encode:?}");
+    assert!(
+        fs::read_to_string(&fasta)
+            .unwrap()
+            .starts_with(">strand_000001\n")
+    );
+
+    let decode = codec(&[
+        "decode",
+        fasta.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+    assert!(decode.status.success(), "decode failed: {decode:?}");
+
+    assert_eq!(fs::read(&restored).unwrap(), data);
+}
+
+#[test]
+fn a_failed_decode_exits_with_1_and_writes_no_file() {
+    let dir = work_dir("cli_decode_failure");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let restored = dir.join("restored.bin");
+    fs::write(
+        &original,
+        b"a file that must come back intact or not at all",
+    )
+    .unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+
+    // Damage one letter of the design.
+    let mut text = fs::read_to_string(&fasta).unwrap().trim_end().to_string();
+    let last = text.pop().unwrap();
+    text.push(if last == 'A' { 'C' } else { 'A' });
+    fs::write(&fasta, text).unwrap();
+
+    let decode = codec(&[
+        "decode",
+        fasta.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+
+    assert_eq!(decode.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&decode.stderr);
+    assert!(stderr.contains("checksum"), "unclear message: {stderr}");
+    assert!(decode.stdout.is_empty(), "nothing belongs on stdout");
+    assert!(!restored.exists(), "a failed decode must not write a file");
+}
+
+#[test]
+fn a_missing_input_file_exits_with_1() {
+    let dir = work_dir("cli_missing_input");
+    let missing = dir.join("nothing-here.fasta");
+    let restored = dir.join("restored.bin");
+
+    let decode = codec(&[
+        "decode",
+        missing.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+
+    assert_eq!(decode.status.code(), Some(1));
+    assert!(!restored.exists());
+}

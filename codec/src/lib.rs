@@ -1,15 +1,18 @@
 //! The codec library: bytes in, DNA strands out, and back.
 //!
-//! Nothing is implemented yet. The specification is in `docs/specs/01-codec.md`.
+//! The specification is in `docs/specs/01-codec.md`.
 
-/// The name of this program, shown by the command line.
-///
-/// `pub` makes the function visible outside this file (to `main.rs`).
-/// `&'static str` is a piece of text that lives inside the compiled program.
-pub fn name() -> &'static str {
-    // The last expression of a function, without a semicolon, is its return value.
-    "codec"
-}
+// RUST IDEA (mod and pub): `mod header;` tells the compiler that the file
+// `header.rs` is part of this library, as a module named `header`. Files are
+// not included automatically, as they are in Go.
+//
+// Everything is private to its module unless marked `pub`. `pub mod` makes the
+// module itself reachable from outside the library (from `main.rs` and from
+// the tests in `tests/`), and inside it only the `pub` items are visible.
+pub mod header;
+pub mod strands;
+
+use header::{HEADER_LEN, Header, sha256_of};
 
 /// One DNA letter. Each letter carries 2 bits: 00 = A, 01 = C, 10 = G, 11 = T.
 ///
@@ -92,6 +95,23 @@ pub enum CodecError {
     InvalidLetter { letter: char, position: usize },
     /// Four letters make one byte, so the text length must be a multiple of 4.
     LengthNotMultipleOfFour { length: usize },
+    /// The FASTA text does not have the expected shape. `line` counts from 1.
+    ///
+    /// `&'static str` is text written in the source code itself, so it lives
+    /// as long as the program and needs no owner.
+    MalformedFasta { line: usize, reason: &'static str },
+    /// After sorting by title, a strand is missing or repeated.
+    StrandOutOfSequence { expected: usize, found: usize },
+    /// A title with no letters under it.
+    EmptyStrand { index: usize },
+    /// Fewer bytes than the 41 a header needs.
+    HeaderTooShort { length: usize },
+    /// A format version this codec does not know.
+    UnsupportedVersion { version: u8 },
+    /// The header announces `expected` bytes of data but `actual` are present.
+    LengthMismatch { expected: u64, actual: u64 },
+    /// The data does not match the SHA-256 in the header: it is corrupted.
+    ChecksumMismatch,
 }
 
 // RUST IDEA (trait): a trait is a behaviour a type can implement, like an
@@ -100,6 +120,29 @@ pub enum CodecError {
 impl std::fmt::Display for CodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CodecError::MalformedFasta { line, reason } => {
+                write!(f, "malformed FASTA at line {line}: {reason}")
+            }
+            CodecError::StrandOutOfSequence { expected, found } => write!(
+                f,
+                "strand {expected} is missing or repeated (found strand {found} in its place)"
+            ),
+            CodecError::EmptyStrand { index } => write!(f, "strand {index} has no letters"),
+            CodecError::HeaderTooShort { length } => write!(
+                f,
+                "the data is too short to hold a header: {length} bytes, need {HEADER_LEN}"
+            ),
+            CodecError::UnsupportedVersion { version } => {
+                write!(f, "unsupported format version {version}")
+            }
+            CodecError::LengthMismatch { expected, actual } => write!(
+                f,
+                "length mismatch: the header announces {expected} bytes but {actual} are present"
+            ),
+            CodecError::ChecksumMismatch => write!(
+                f,
+                "checksum mismatch: the data is corrupted (its SHA-256 differs from the header)"
+            ),
             CodecError::InvalidLetter { letter, position } => write!(
                 f,
                 "invalid letter '{letter}' at position {position}: expected A, C, G or T"
@@ -177,20 +220,59 @@ pub fn bases_to_bytes(text: &str) -> Result<Vec<u8>, CodecError> {
     Ok(bytes)
 }
 
-// `#[cfg(test)]` means: compile this module only when running `cargo test`.
-#[cfg(test)]
-mod tests {
-    // Bring everything from the parent module (the code above) into scope.
-    use super::*;
+/// Encodes data as DNA strands: header + data, as letters, in FASTA text.
+///
+/// Borrows the data (`&[u8]`): encoding only reads it. Returns a new `String`
+/// owned by the caller. It cannot fail, so there is no `Result`.
+pub fn encode(data: &[u8]) -> String {
+    let header = Header::for_data(data);
 
-    #[test]
-    fn name_is_codec() {
-        assert_eq!(name(), "codec");
-    }
+    // The header bytes first, then the data.
+    let mut payload = header.to_bytes();
+    payload.extend_from_slice(data);
+
+    let letters = bytes_to_bases(&payload);
+    strands::to_fasta(&letters)
 }
 
+/// Decodes FASTA text back into the original data.
+///
+/// Returns `Ok(data)` only if the length and the SHA-256 match the header.
+/// Otherwise it returns an error and no data at all, never a partial or wrong
+/// result (rule 5).
+pub fn decode(fasta: &str) -> Result<Vec<u8>, CodecError> {
+    // Three steps that can each fail, each ending with `?`: on an error,
+    // `decode` stops and returns that error to its caller. All three functions
+    // use the same error type, `CodecError`, so `?` passes it on unchanged.
+    let letters = strands::parse_fasta(fasta)?;
+    let payload = bases_to_bytes(&letters)?;
+    let header = Header::from_bytes(&payload)?;
+
+    // Everything after the header is the data. `&payload[HEADER_LEN..]` is a
+    // slice: a borrowed view, not a copy. `from_bytes` has already checked
+    // that there are at least HEADER_LEN bytes, so this cannot go out of range.
+    let data = &payload[HEADER_LEN..];
+
+    if data.len() as u64 != header.length {
+        return Err(CodecError::LengthMismatch {
+            expected: header.length,
+            actual: data.len() as u64,
+        });
+    }
+
+    if sha256_of(data) != header.sha256 {
+        return Err(CodecError::ChecksumMismatch);
+    }
+
+    // Only now, with both checks passed, do we hand out the data.
+    // `to_vec` copies the slice into a new Vec that the caller owns.
+    Ok(data.to_vec())
+}
+
+// `#[cfg(test)]` means: compile this module only when running `cargo test`.
 #[cfg(test)]
 mod mapping_tests {
+    // Bring everything from the parent module (the code above) into scope.
     use super::*;
 
     #[test]
@@ -270,5 +352,119 @@ mod mapping_tests {
         );
         let message = result.unwrap_err().to_string();
         assert!(message.contains('5'), "unclear message: {message}");
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    /// Changes the last letter of a FASTA text to a different, valid letter.
+    fn change_last_letter(fasta: &str) -> String {
+        let mut text = fasta.trim_end().to_string();
+        let last = text.pop().expect("the FASTA text is not empty");
+        text.push(if last == 'A' { 'C' } else { 'A' });
+        text.push('\n');
+        text
+    }
+
+    #[test]
+    fn round_trip_of_an_empty_file() {
+        assert_eq!(decode(&encode(&[])), Ok(vec![]));
+    }
+
+    #[test]
+    fn round_trip_of_a_one_byte_file() {
+        assert_eq!(decode(&encode(&[0x42])), Ok(vec![0x42]));
+    }
+
+    #[test]
+    fn round_trip_of_a_one_megabyte_file() {
+        // 1 MB of varied bytes, the same on every run (251 is prime, so the
+        // pattern does not line up with the 30-byte strands).
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+
+        let fasta = encode(&data);
+
+        assert_eq!(decode(&fasta), Ok(data));
+    }
+
+    #[test]
+    fn encoded_file_is_fasta_with_strands_of_120_letters() {
+        // 41 header bytes + 100 data bytes = 141 bytes = 564 letters:
+        // four full strands and one of 84 letters.
+        let fasta = encode(&[7; 100]);
+        let lines: Vec<&str> = fasta.lines().collect();
+
+        assert_eq!(lines.len(), 10);
+        assert_eq!(lines[0], ">strand_000001");
+        assert_eq!(lines[1].len(), 120);
+        assert_eq!(lines[8], ">strand_000005");
+        assert_eq!(lines[9].len(), 84);
+    }
+
+    #[test]
+    fn one_changed_letter_fails_on_sha256() {
+        let fasta = encode(b"a file that must come back intact or not at all");
+
+        let damaged = change_last_letter(&fasta);
+
+        assert_ne!(damaged, fasta);
+        assert_eq!(decode(&damaged), Err(CodecError::ChecksumMismatch));
+    }
+
+    #[test]
+    fn a_file_with_its_last_strand_removed_fails_on_length() {
+        let fasta = encode(&[7; 100]);
+        // Keep the first 8 lines: strands 1 to 4, without strand 5.
+        let shortened: String = fasta
+            .lines()
+            .take(8)
+            .map(|line| format!("{line}\n"))
+            .collect();
+
+        assert_eq!(
+            decode(&shortened),
+            Err(CodecError::LengthMismatch {
+                expected: 100,
+                actual: 79
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_fasta_fails_cleanly() {
+        // Not FASTA at all.
+        assert!(matches!(
+            decode("this is not a FASTA file"),
+            Err(CodecError::MalformedFasta { line: 1, .. })
+        ));
+        // FASTA, but with a letter that is not a base.
+        assert!(matches!(
+            decode(">strand_000001\nACGU\n"),
+            Err(CodecError::InvalidLetter { letter: 'U', .. })
+        ));
+        // Valid letters, but far too few to hold a header.
+        assert_eq!(
+            decode(">strand_000001\nACGT\n"),
+            Err(CodecError::HeaderTooShort { length: 1 })
+        );
+        // Nothing at all.
+        assert_eq!(decode(""), Err(CodecError::HeaderTooShort { length: 0 }));
+    }
+
+    #[test]
+    fn every_error_has_a_message_for_people() {
+        assert!(
+            CodecError::ChecksumMismatch
+                .to_string()
+                .contains("checksum")
+        );
+        let message = CodecError::LengthMismatch {
+            expected: 100,
+            actual: 79,
+        }
+        .to_string();
+        assert!(message.contains("100") && message.contains("79"));
     }
 }
