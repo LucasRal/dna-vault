@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 // RUST IDEA (derive macros from a crate): `#[derive(Parser)]` makes clap write
 // the argument-reading code from the shape of this struct. The `///` comments
@@ -38,6 +40,35 @@ enum Command {
         /// Where to write the recovered file
         output: PathBuf,
     },
+    /// Simulate read errors: replace a share of the letters of a FASTA file
+    Corrupt {
+        /// The FASTA file to damage
+        input: PathBuf,
+        /// Where to write the damaged FASTA file
+        output: PathBuf,
+        /// The share of letters to replace, from 0 to 1 (0.01 means 1%)
+        // `long` makes this an option written `--rate 0.01`, not a position.
+        // `value_parser` names the function that checks and converts the text.
+        #[arg(long, value_parser = parse_rate)]
+        rate: f64,
+        /// The seed of the random generator: the same seed gives the same file
+        #[arg(long)]
+        seed: u64,
+    },
+}
+
+/// Reads a rate typed on the command line and checks it is between 0 and 1.
+fn parse_rate(text: &str) -> Result<f64, String> {
+    // `parse` knows which type to produce from the type we ask for here.
+    let rate: f64 = text
+        .parse()
+        .map_err(|_| format!("'{text}' is not a number"))?;
+
+    if (0.0..=1.0).contains(&rate) {
+        Ok(rate)
+    } else {
+        Err(format!("the rate must be between 0 and 1, got {rate}"))
+    }
 }
 
 // Returning `ExitCode` from `main` sets the exit code of the program:
@@ -84,6 +115,23 @@ fn run(command: Command) -> Result<(), String> {
                 .map_err(|e| format!("cannot decode {}: {e}", input.display()))?;
 
             fs::write(&output, data)
+                .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+        }
+        Command::Corrupt {
+            input,
+            output,
+            rate,
+            seed,
+        } => {
+            let fasta = fs::read_to_string(&input)
+                .map_err(|e| format!("cannot read {}: {e}", input.display()))?;
+
+            // Build the generator from the seed. `mut` because drawing
+            // numbers changes it; `&mut rng` lends it to `corrupt` for that.
+            let mut rng = StdRng::seed_from_u64(seed);
+            let noisy = codec::noise::corrupt(&fasta, rate, &mut rng);
+
+            fs::write(&output, noisy)
                 .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
         }
     }

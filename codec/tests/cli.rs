@@ -147,3 +147,108 @@ fn a_missing_input_file_exits_with_1() {
     assert_eq!(decode.status.code(), Some(1));
     assert!(!restored.exists());
 }
+
+#[test]
+fn corrupt_at_1_percent_still_decodes_and_is_repeatable() {
+    let dir = work_dir("cli_corrupt");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let noisy = dir.join("noisy.fasta");
+    let noisy_again = dir.join("noisy-again.fasta");
+    let restored = dir.join("restored.bin");
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&original, &data).unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+
+    let corrupt = codec(&[
+        "corrupt",
+        fasta.to_str().unwrap(),
+        noisy.to_str().unwrap(),
+        "--rate",
+        "0.01",
+        "--seed",
+        "42",
+    ]);
+    assert!(corrupt.status.success(), "corrupt failed: {corrupt:?}");
+    codec(&[
+        "corrupt",
+        fasta.to_str().unwrap(),
+        noisy_again.to_str().unwrap(),
+        "--rate",
+        "0.01",
+        "--seed",
+        "42",
+    ]);
+
+    let clean_text = fs::read_to_string(&fasta).unwrap();
+    let noisy_text = fs::read_to_string(&noisy).unwrap();
+    assert_ne!(noisy_text, clean_text, "nothing was corrupted");
+    assert_eq!(noisy_text, fs::read_to_string(&noisy_again).unwrap());
+
+    let decode = codec(&[
+        "decode",
+        noisy.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+    assert!(decode.status.success(), "decode failed: {decode:?}");
+    assert_eq!(fs::read(&restored).unwrap(), data);
+}
+
+#[test]
+fn corrupt_at_10_percent_makes_decode_fail_with_no_file() {
+    let dir = work_dir("cli_corrupt_too_much");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let noisy = dir.join("noisy.fasta");
+    let restored = dir.join("restored.bin");
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&original, &data).unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+    codec(&[
+        "corrupt",
+        fasta.to_str().unwrap(),
+        noisy.to_str().unwrap(),
+        "--rate",
+        "0.10",
+        "--seed",
+        "42",
+    ]);
+
+    let decode = codec(&[
+        "decode",
+        noisy.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+
+    assert_eq!(decode.status.code(), Some(1));
+    assert!(!restored.exists(), "a failed decode must not write a file");
+}
+
+#[test]
+fn corrupt_rejects_a_rate_outside_0_to_1() {
+    let dir = work_dir("cli_corrupt_bad_rate");
+    let fasta = dir.join("design.fasta");
+    let noisy = dir.join("noisy.fasta");
+    fs::write(&fasta, ">strand_000001\nACGT\n").unwrap();
+
+    let corrupt = codec(&[
+        "corrupt",
+        fasta.to_str().unwrap(),
+        noisy.to_str().unwrap(),
+        "--rate",
+        "1.5",
+        "--seed",
+        "42",
+    ]);
+
+    assert!(!corrupt.status.success());
+    assert!(!noisy.exists());
+}

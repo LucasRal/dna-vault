@@ -11,6 +11,7 @@
 // the tests in `tests/`), and inside it only the `pub` items are visible.
 pub mod ecc;
 pub mod header;
+pub mod noise;
 pub mod strands;
 
 use header::{HEADER_LEN, Header, sha256_of};
