@@ -1,0 +1,10 @@
+[package]
+name = "codec"
+version = "0.1.0"
+edition = "2024"
+description = "Encodes bytes into DNA strands and back, with error correction"
+publish = false
+
+# Cargo finds src/lib.rs (the library) and src/main.rs (the program) by itself.
+
+[dependencies]
