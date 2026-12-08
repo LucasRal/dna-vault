@@ -73,7 +73,50 @@ fn a_failed_decode_exits_with_1_and_writes_no_file() {
         fasta.to_str().unwrap(),
     ]);
 
-    // Damage one letter of the design.
+    // Damage the design beyond repair: swap every A with C and every C with
+    // A. Titles have no capital letters, so only the strands change.
+    let text: String = fs::read_to_string(&fasta)
+        .unwrap()
+        .chars()
+        .map(|c| match c {
+            'A' => 'C',
+            'C' => 'A',
+            other => other,
+        })
+        .collect();
+    fs::write(&fasta, text).unwrap();
+
+    let decode = codec(&[
+        "decode",
+        fasta.to_str().unwrap(),
+        restored.to_str().unwrap(),
+    ]);
+
+    assert_eq!(decode.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&decode.stderr);
+    assert!(
+        stderr.contains("too many errors"),
+        "unclear message: {stderr}"
+    );
+    assert!(decode.stdout.is_empty(), "nothing belongs on stdout");
+    assert!(!restored.exists(), "a failed decode must not write a file");
+}
+
+#[test]
+fn a_design_with_one_wrong_letter_is_still_decoded() {
+    let dir = work_dir("cli_repair");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let restored = dir.join("restored.bin");
+    let data = b"a file that must come back intact or not at all";
+    fs::write(&original, data).unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+
+    // Change one letter: the last one of the file.
     let mut text = fs::read_to_string(&fasta).unwrap().trim_end().to_string();
     let last = text.pop().unwrap();
     text.push(if last == 'A' { 'C' } else { 'A' });
@@ -85,11 +128,8 @@ fn a_failed_decode_exits_with_1_and_writes_no_file() {
         restored.to_str().unwrap(),
     ]);
 
-    assert_eq!(decode.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&decode.stderr);
-    assert!(stderr.contains("checksum"), "unclear message: {stderr}");
-    assert!(decode.stdout.is_empty(), "nothing belongs on stdout");
-    assert!(!restored.exists(), "a failed decode must not write a file");
+    assert!(decode.status.success(), "decode failed: {decode:?}");
+    assert_eq!(fs::read(&restored).unwrap(), data);
 }
 
 #[test]

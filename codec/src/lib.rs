@@ -9,6 +9,7 @@
 // Everything is private to its module unless marked `pub`. `pub mod` makes the
 // module itself reachable from outside the library (from `main.rs` and from
 // the tests in `tests/`), and inside it only the `pub` items are visible.
+pub mod ecc;
 pub mod header;
 pub mod strands;
 
@@ -112,6 +113,10 @@ pub enum CodecError {
     LengthMismatch { expected: u64, actual: u64 },
     /// The data does not match the SHA-256 in the header: it is corrupted.
     ChecksumMismatch,
+    /// The protected bytes are not a whole number of 255-byte blocks.
+    IncompleteBlock { length: usize },
+    /// A block has more wrong bytes than error correction can repair.
+    TooManyErrors,
 }
 
 // RUST IDEA (trait): a trait is a behaviour a type can implement, like an
@@ -142,6 +147,15 @@ impl std::fmt::Display for CodecError {
             CodecError::ChecksumMismatch => write!(
                 f,
                 "checksum mismatch: the data is corrupted (its SHA-256 differs from the header)"
+            ),
+            CodecError::IncompleteBlock { length } => write!(
+                f,
+                "incomplete block: {length} bytes is not a whole number of {}-byte blocks",
+                ecc::BLOCK_LEN
+            ),
+            CodecError::TooManyErrors => write!(
+                f,
+                "too many errors: a block is damaged beyond what error correction can repair"
             ),
             CodecError::InvalidLetter { letter, position } => write!(
                 f,
@@ -220,7 +234,9 @@ pub fn bases_to_bytes(text: &str) -> Result<Vec<u8>, CodecError> {
     Ok(bytes)
 }
 
-/// Encodes data as DNA strands: header + data, as letters, in FASTA text.
+/// Encodes data as DNA strands.
+///
+/// header + data -> error correction -> letters -> strands (FASTA text).
 ///
 /// Borrows the data (`&[u8]`): encoding only reads it. Returns a new `String`
 /// owned by the caller. It cannot fail, so there is no `Result`.
@@ -231,40 +247,51 @@ pub fn encode(data: &[u8]) -> String {
     let mut payload = header.to_bytes();
     payload.extend_from_slice(data);
 
-    let letters = bytes_to_bases(&payload);
+    // The header is protected too: it sits inside the first block.
+    let coded = ecc::protect(&payload);
+    let letters = bytes_to_bases(&coded);
     strands::to_fasta(&letters)
 }
 
-/// Decodes FASTA text back into the original data.
+/// Decodes FASTA text back into the original data, repairing read errors.
 ///
-/// Returns `Ok(data)` only if the length and the SHA-256 match the header.
-/// Otherwise it returns an error and no data at all, never a partial or wrong
-/// result (rule 5).
+/// strands -> letters -> error correction -> header + data.
+///
+/// Returns `Ok(data)` only if every block could be repaired and the length and
+/// the SHA-256 match the header. Otherwise it returns an error and no data at
+/// all, never a partial or wrong result (rule 5).
 pub fn decode(fasta: &str) -> Result<Vec<u8>, CodecError> {
-    // Three steps that can each fail, each ending with `?`: on an error,
-    // `decode` stops and returns that error to its caller. All three functions
+    // Four steps that can each fail, each ending with `?`: on an error,
+    // `decode` stops and returns that error to its caller. All four functions
     // use the same error type, `CodecError`, so `?` passes it on unchanged.
     let letters = strands::parse_fasta(fasta)?;
-    let payload = bases_to_bytes(&letters)?;
+    let coded = bases_to_bytes(&letters)?;
+    let payload = ecc::repair(&coded)?;
     let header = Header::from_bytes(&payload)?;
 
-    // Everything after the header is the data. `&payload[HEADER_LEN..]` is a
-    // slice: a borrowed view, not a copy. `from_bytes` has already checked
-    // that there are at least HEADER_LEN bytes, so this cannot go out of range.
-    let data = &payload[HEADER_LEN..];
-
-    if data.len() as u64 != header.length {
+    // After the header come the data, then the zeros that filled the last
+    // block. The header says how many bytes are really data.
+    let available = payload.len() - HEADER_LEN;
+    if header.length > available as u64 {
         return Err(CodecError::LengthMismatch {
             expected: header.length,
-            actual: data.len() as u64,
+            actual: available as u64,
         });
     }
 
+    // `&payload[a..b]` is a slice: a borrowed view, not a copy. The check
+    // above guarantees the range is inside the payload, and that the length
+    // fits in a `usize`.
+    let end = HEADER_LEN + header.length as usize;
+    let data = &payload[HEADER_LEN..end];
+
+    // The SHA-256 check stays after the repair: a block damaged far beyond the
+    // limit could in theory be "repaired" into other valid bytes.
     if sha256_of(data) != header.sha256 {
         return Err(CodecError::ChecksumMismatch);
     }
 
-    // Only now, with both checks passed, do we hand out the data.
+    // Only now, with every check passed, do we hand out the data.
     // `to_vec` copies the slice into a new Vec that the caller owns.
     Ok(data.to_vec())
 }
@@ -355,18 +382,65 @@ mod mapping_tests {
     }
 }
 
+/// Helpers shared by the tests of several modules. Compiled only for tests.
+///
+/// `pub(crate)` means "visible everywhere in this library, but not outside".
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// A tiny random number generator (xorshift): no extra crate, and the
+    /// same numbers on every run for a given seed, so tests are repeatable.
+    pub(crate) struct Rng(pub(crate) u64);
+
+    impl Rng {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// `count` random bytes.
+        pub(crate) fn bytes(&mut self, count: usize) -> Vec<u8> {
+            (0..count).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    /// Makes `count` bytes of `block` wrong, at distinct random positions.
+    pub(crate) fn corrupt_bytes(block: &mut [u8], count: usize, rng: &mut Rng) {
+        let mut positions: Vec<usize> = (0..block.len()).collect();
+        for i in 0..count {
+            // Pick one of the positions not used yet.
+            let j = i + (rng.next() as usize) % (positions.len() - i);
+            positions.swap(i, j);
+            // XOR with a value from 1 to 255 always changes the byte.
+            block[positions[i]] ^= 1 + (rng.next() % 255) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod format_tests {
     use super::*;
+    use crate::ecc::BLOCK_LEN;
+    use crate::test_support::{Rng, corrupt_bytes};
 
-    /// Changes the last letter of a FASTA text to a different, valid letter.
-    fn change_last_letter(fasta: &str) -> String {
-        let mut text = fasta.trim_end().to_string();
-        let last = text.pop().expect("the FASTA text is not empty");
-        text.push(if last == 'A' { 'C' } else { 'A' });
-        text.push('\n');
-        text
+    /// Builds the FASTA text for a payload (header + data) the way `encode`
+    /// does. Lets a test write a file whose header does not match its data.
+    fn fasta_of(payload: &[u8]) -> String {
+        strands::to_fasta(&bytes_to_bases(&ecc::protect(payload)))
     }
+
+    /// Reads a FASTA text back into its protected bytes, without repairing.
+    fn coded_bytes_of(fasta: &str) -> Vec<u8> {
+        bases_to_bytes(&strands::parse_fasta(fasta).unwrap()).unwrap()
+    }
+
+    /// Writes protected bytes as FASTA text.
+    fn fasta_of_coded(coded: &[u8]) -> String {
+        strands::to_fasta(&bytes_to_bases(coded))
+    }
+
+    // ---- Lesson 1.2: these must still pass -------------------------------
 
     #[test]
     fn round_trip_of_an_empty_file() {
@@ -381,7 +455,7 @@ mod format_tests {
     #[test]
     fn round_trip_of_a_one_megabyte_file() {
         // 1 MB of varied bytes, the same on every run (251 is prime, so the
-        // pattern does not line up with the 30-byte strands).
+        // pattern does not line up with the strands or the blocks).
         let data: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
 
         let fasta = encode(&data);
@@ -391,44 +465,62 @@ mod format_tests {
 
     #[test]
     fn encoded_file_is_fasta_with_strands_of_120_letters() {
-        // 41 header bytes + 100 data bytes = 141 bytes = 564 letters:
-        // four full strands and one of 84 letters.
+        // 41 header bytes + 100 data bytes = 141 bytes, padded to one block of
+        // 255 bytes = 1020 letters: eight full strands and one of 60 letters.
         let fasta = encode(&[7; 100]);
         let lines: Vec<&str> = fasta.lines().collect();
 
-        assert_eq!(lines.len(), 10);
+        assert_eq!(lines.len(), 18);
         assert_eq!(lines[0], ">strand_000001");
         assert_eq!(lines[1].len(), 120);
-        assert_eq!(lines[8], ">strand_000005");
-        assert_eq!(lines[9].len(), 84);
+        assert_eq!(lines[16], ">strand_000009");
+        assert_eq!(lines[17].len(), 60);
     }
 
     #[test]
-    fn one_changed_letter_fails_on_sha256() {
-        let fasta = encode(b"a file that must come back intact or not at all");
+    fn data_that_does_not_match_its_header_fails_on_sha256() {
+        // A file that is perfectly valid for Reed-Solomon (nothing to repair)
+        // but whose header describes other data. Only SHA-256 can catch it.
+        let mut payload = Header::for_data(b"the original data").to_bytes();
+        payload.extend_from_slice(b"some other data!!");
 
-        let damaged = change_last_letter(&fasta);
-
-        assert_ne!(damaged, fasta);
-        assert_eq!(decode(&damaged), Err(CodecError::ChecksumMismatch));
+        assert_eq!(
+            decode(&fasta_of(&payload)),
+            Err(CodecError::ChecksumMismatch)
+        );
     }
 
     #[test]
-    fn a_file_with_its_last_strand_removed_fails_on_length() {
+    fn a_header_announcing_more_data_than_present_fails_on_length() {
+        let mut header = Header::for_data(&[7; 10]);
+        header.length = 500;
+        let mut payload = header.to_bytes();
+        payload.extend_from_slice(&[7; 10]);
+
+        // One block holds 191 bytes, 41 of them the header: 150 are left.
+        assert_eq!(
+            decode(&fasta_of(&payload)),
+            Err(CodecError::LengthMismatch {
+                expected: 500,
+                actual: 150
+            })
+        );
+    }
+
+    #[test]
+    fn a_file_with_its_last_strand_removed_fails_cleanly() {
         let fasta = encode(&[7; 100]);
-        // Keep the first 8 lines: strands 1 to 4, without strand 5.
+        // Keep the first 16 lines: strands 1 to 8, without strand 9.
         let shortened: String = fasta
             .lines()
-            .take(8)
+            .take(16)
             .map(|line| format!("{line}\n"))
             .collect();
 
+        // 8 strands of 30 bytes = 240 bytes: not a whole block of 255.
         assert_eq!(
             decode(&shortened),
-            Err(CodecError::LengthMismatch {
-                expected: 100,
-                actual: 79
-            })
+            Err(CodecError::IncompleteBlock { length: 240 })
         );
     }
 
@@ -444,10 +536,10 @@ mod format_tests {
             decode(">strand_000001\nACGU\n"),
             Err(CodecError::InvalidLetter { letter: 'U', .. })
         ));
-        // Valid letters, but far too few to hold a header.
+        // Valid letters, but not a whole block.
         assert_eq!(
             decode(">strand_000001\nACGT\n"),
-            Err(CodecError::HeaderTooShort { length: 1 })
+            Err(CodecError::IncompleteBlock { length: 1 })
         );
         // Nothing at all.
         assert_eq!(decode(""), Err(CodecError::HeaderTooShort { length: 0 }));
@@ -460,11 +552,80 @@ mod format_tests {
                 .to_string()
                 .contains("checksum")
         );
+        assert!(
+            CodecError::TooManyErrors
+                .to_string()
+                .contains("too many errors")
+        );
         let message = CodecError::LengthMismatch {
             expected: 100,
             actual: 79,
         }
         .to_string();
         assert!(message.contains("100") && message.contains("79"));
+    }
+
+    // ---- Lesson 1.3: error correction ------------------------------------
+
+    #[test]
+    fn one_changed_letter_is_repaired() {
+        let data = b"a file that must come back intact or not at all";
+        let fasta = encode(data);
+
+        // Change the last letter of the file to another valid letter.
+        let mut damaged = fasta.trim_end().to_string();
+        let last = damaged.pop().unwrap();
+        damaged.push(if last == 'A' { 'C' } else { 'A' });
+
+        assert_ne!(damaged, fasta.trim_end());
+        assert_eq!(decode(&damaged), Ok(data.to_vec()));
+    }
+
+    #[test]
+    fn up_to_32_corrupted_bytes_in_every_block_are_repaired() {
+        let mut rng = Rng(11);
+        let data = rng.bytes(2000); // header + data = 2041 bytes = 11 blocks
+        let mut coded = coded_bytes_of(&encode(&data));
+        assert_eq!(coded.len(), 11 * BLOCK_LEN);
+
+        for block in coded.chunks_mut(BLOCK_LEN) {
+            corrupt_bytes(block, 32, &mut rng);
+        }
+
+        assert_eq!(decode(&fasta_of_coded(&coded)), Ok(data));
+    }
+
+    #[test]
+    fn a_block_with_too_many_errors_is_an_error_never_wrong_output() {
+        let mut rng = Rng(12);
+        let data = rng.bytes(2000);
+        let mut coded = coded_bytes_of(&encode(&data));
+
+        // Ten blocks stay intact; one gets 33 wrong bytes, one more than the
+        // 32 a block can repair.
+        corrupt_bytes(&mut coded[5 * BLOCK_LEN..6 * BLOCK_LEN], 33, &mut rng);
+
+        assert_eq!(
+            decode(&fasta_of_coded(&coded)),
+            Err(CodecError::TooManyErrors)
+        );
+    }
+
+    #[test]
+    fn heavy_damage_never_gives_back_data() {
+        // Whatever the amount of damage beyond the limit, the answer is an
+        // error: never `Ok` with bytes that differ from the original.
+        let mut rng = Rng(13);
+        let data = rng.bytes(300);
+        let coded = coded_bytes_of(&encode(&data));
+
+        for errors in [33, 40, 64, 128, 255] {
+            let mut damaged = coded.clone();
+            corrupt_bytes(&mut damaged[..BLOCK_LEN], errors, &mut rng);
+
+            let result = decode(&fasta_of_coded(&damaged));
+
+            assert!(result.is_err(), "{errors} errors gave {result:?}");
+        }
     }
 }
