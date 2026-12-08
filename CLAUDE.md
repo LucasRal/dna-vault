@@ -25,7 +25,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | Command | What it does |
 | --- | --- |
 | `make test` | Runs the Rust and Go tests |
-| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt` |
+| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, and validates `api/openapi.yaml` |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh` (end-to-end check) |
 | `docker compose up -d` | Starts PostgreSQL (settings from `.env`, see `.env.example`) |

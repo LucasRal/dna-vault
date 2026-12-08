@@ -1,0 +1,698 @@
+openapi: 3.1.0
+
+info:
+  title: DNA vault platform API
+  version: 0.1.0
+  summary: The contract between the portal, the lab and the platform.
+  description: |
+    The platform takes encrypted files, has them encoded into DNA strands,
+    hands the work to the lab, and gives the files back on request.
+
+    Two kinds of callers use it, each with its own token:
+
+    - **The customer's browser** (the portal) uses the `/packages` endpoints.
+      It only ever sends and receives encrypted bytes. The key stays in the
+      browser.
+    - **The lab** uses the `/lab` endpoints. The lab always calls the platform;
+      the platform has no way to call the lab.
+
+    The codec has no endpoint: a worker inside the platform runs it.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development
+
+tags:
+  - name: packages
+    description: Customer endpoints. A package is one encrypted file and its lifecycle.
+  - name: lab
+    description: Lab endpoints. The lab pulls its jobs and reports back.
+
+paths:
+  /packages:
+    post:
+      tags: [packages]
+      operationId: createPackage
+      summary: Upload an encrypted file
+      description: |
+        The body is the raw encrypted file. The platform computes the SHA-256
+        of the bytes it received and refuses the upload if it differs from the
+        `X-Content-SHA256` header. It then stores the file and queues an encode
+        job. The package starts as `uploaded`.
+      security:
+        - customerToken: []
+      parameters:
+        - name: file_name
+          in: query
+          required: true
+          description: The name to show for this file. Not used as a path.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+          example: report.pdf.enc
+        - $ref: "#/components/parameters/ContentSha256"
+      requestBody:
+        required: true
+        description: The encrypted bytes, exactly as produced in the browser.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: The package was created.
+          headers:
+            Location:
+              description: The URL of the new package.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          $ref: "#/components/responses/ChecksumMismatch"
+
+    get:
+      tags: [packages]
+      operationId: listPackages
+      summary: List the caller's packages
+      description: Newest first. Only the caller's own packages are returned.
+      security:
+        - customerToken: []
+      responses:
+        "200":
+          description: The packages.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PackageList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /packages/{id}:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    get:
+      tags: [packages]
+      operationId: getPackage
+      summary: Get one package
+      security:
+        - customerToken: []
+      responses:
+        "200":
+          description: The package.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /packages/{id}/design-preview:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    get:
+      tags: [packages]
+      operationId: getDesignPreview
+      summary: See the first strands of the DNA design
+      description: |
+        Returns the first strands of the design as FASTA text. Available from
+        `encoded` until the package is vaulted: after that the platform has
+        deleted the design, and this endpoint answers 410.
+      security:
+        - customerToken: []
+      parameters:
+        - name: strands
+          in: query
+          required: false
+          description: How many strands to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 5
+      responses:
+        "200":
+          description: The first strands, as FASTA text.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                >strand_000001
+                AAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAACACTAATAGGGGGCCCCCTGCTACTTC
+                >strand_000002
+                TGCGTTATTTGGTACTCATTGCCAGAAGGATCGCGTCCGCTCCGCAGACGCCCGTACGTA
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "410":
+          $ref: "#/components/responses/Gone"
+
+  /packages/{id}/recovery:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    post:
+      tags: [packages]
+      operationId: requestRecovery
+      summary: Ask for the file back
+      description: |
+        Allowed when the package is `vaulted` or `restored`. The package moves
+        to `recovery_requested` and a read job is queued for the lab. Nothing is
+        read until an operator approves it in the lab.
+      security:
+        - customerToken: []
+      responses:
+        "202":
+          description: The request was recorded. Follow the package status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /packages/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    get:
+      tags: [packages]
+      operationId: downloadPackage
+      summary: Download the recovered encrypted file
+      description: |
+        Allowed when the package is `restored`. Returns the encrypted bytes,
+        identical to what was uploaded: the platform compared their SHA-256
+        with the one recorded at upload before making them available. The
+        browser decrypts them with the key it kept.
+      security:
+        - customerToken: []
+      responses:
+        "200":
+          description: The encrypted file.
+          headers:
+            X-Content-SHA256:
+              description: SHA-256 of the returned bytes, as 64 hex characters.
+              schema:
+                $ref: "#/components/schemas/Sha256"
+            Content-Disposition:
+              description: Carries the file name given at upload.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /lab/jobs/claim:
+    post:
+      tags: [lab]
+      operationId: claimLabJob
+      summary: Take the next job for the lab
+      description: |
+        The lab calls this on a timer. If a write or read job is queued, it is
+        marked as claimed and returned; otherwise the answer is 204. Two calls
+        at the same moment never receive the same job.
+
+        Claiming is not approval: the lab then asks its operator, and reports
+        the outcome with `complete` or `fail`.
+      security:
+        - labToken: []
+      responses:
+        "200":
+          description: A job, now claimed by the lab.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LabJob"
+        "204":
+          description: No job is waiting.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /lab/jobs/{id}/design:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    get:
+      tags: [lab]
+      operationId: getLabJobDesign
+      summary: Fetch the DNA design to write
+      description: For a claimed write job only. Returns the whole design as FASTA text.
+      security:
+        - labToken: []
+      responses:
+        "200":
+          description: The design, as FASTA text.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /lab/jobs/{id}/reads:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    put:
+      tags: [lab]
+      operationId: putLabJobReads
+      summary: Send what the lab read back
+      description: |
+        The body is FASTA text, as read from the vault. For a write job it is
+        the first read after storing, used to verify the write. For a read job
+        it is the read made for a recovery, with its read errors. Sending it
+        again replaces the previous one, until the job is completed.
+      security:
+        - labToken: []
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "204":
+          description: The reads were stored.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  /lab/jobs/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      tags: [lab]
+      operationId: completeLabJob
+      summary: Report that the job is done
+      description: |
+        Requires the reads to have been sent first. A completed write job moves
+        the package to `written` and queues its verification. A completed read
+        job queues the decode.
+      security:
+        - labToken: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LabJobCompletion"
+      responses:
+        "204":
+          description: The job is done.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /lab/jobs/{id}/fail:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      tags: [lab]
+      operationId: failLabJob
+      summary: Report that the job failed or was refused
+      description: |
+        Used when the operator refuses the job or the lab cannot do it. The
+        package moves to `failed` with the given reason.
+      security:
+        - labToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LabJobFailure"
+      responses:
+        "204":
+          description: The failure was recorded.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+components:
+  securitySchemes:
+    customerToken:
+      type: http
+      scheme: bearer
+      description: |
+        The customer's access token, from the identity provider. When login is
+        switched off for the demo, a fixed token from the environment.
+    labToken:
+      type: http
+      scheme: bearer
+      description: |
+        A separate secret known only to the lab service. A customer token is
+        refused on `/lab` endpoints, and the lab token on `/packages`.
+
+  parameters:
+    PackageId:
+      name: id
+      in: path
+      required: true
+      description: The package identifier.
+      schema:
+        type: string
+        format: uuid
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: The job identifier.
+      schema:
+        type: string
+        format: uuid
+    ContentSha256:
+      name: X-Content-SHA256
+      in: header
+      required: true
+      description: SHA-256 of the request body, as 64 lower-case hex characters.
+      schema:
+        $ref: "#/components/schemas/Sha256"
+
+  schemas:
+    Sha256:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: A SHA-256 checksum as 64 lower-case hex characters.
+      example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+    PackageStatus:
+      type: string
+      description: |
+        Where a package is in its lifecycle.
+
+        - `uploaded`: stored, waiting to be encoded.
+        - `encoded`: the DNA design exists; waiting for the lab to take it.
+        - `awaiting_write`: the lab has the job; waiting for operator approval.
+        - `written`: stored in the lab's vault; waiting for verification.
+        - `vaulted`: verified, and the platform deleted its copies.
+        - `recovery_requested`: the customer asked for the file back.
+        - `restored`: recovered and verified; ready to download.
+        - `failed`: a step failed; see `failure_reason`.
+      enum:
+        - uploaded
+        - encoded
+        - awaiting_write
+        - written
+        - vaulted
+        - recovery_requested
+        - restored
+        - failed
+
+    Package:
+      type: object
+      description: One encrypted file and its lifecycle. Never contains file content.
+      required:
+        - id
+        - file_name
+        - size_bytes
+        - sha256
+        - status
+        - failure_reason
+        - strand_count
+        - purged_at
+        - latest_recovery
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        file_name:
+          type: string
+          description: The name given at upload.
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The size of the encrypted file.
+        sha256:
+          $ref: "#/components/schemas/Sha256"
+        status:
+          $ref: "#/components/schemas/PackageStatus"
+        failure_reason:
+          type: [string, "null"]
+          description: Why it failed. Null unless the status is `failed`.
+        strand_count:
+          type: [integer, "null"]
+          minimum: 0
+          description: The number of DNA strands in the design. Null until encoded.
+        purged_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the platform deleted its copies. Null until vaulted.
+        latest_recovery:
+          description: The most recent recovery request, or null if there is none.
+          oneOf:
+            - $ref: "#/components/schemas/RecoveryRequest"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PackageList:
+      type: object
+      required: [packages]
+      properties:
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Package"
+
+    RecoveryRequest:
+      type: object
+      description: One attempt to get a file back.
+      required:
+        - id
+        - package_id
+        - status
+        - error_rate
+        - failure_reason
+        - created_at
+        - finished_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        package_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [requested, restored, failed]
+        error_rate:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: The share of wrong letters the lab reported for its read (0.01 is 1%).
+        failure_reason:
+          type: [string, "null"]
+          description: Why it failed. Null unless the status is `failed`.
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: [string, "null"]
+          format: date-time
+
+    LabJob:
+      type: object
+      description: |
+        A piece of work for the lab. It carries no file name and no customer
+        identity: the lab only needs to know what to write or read.
+      required:
+        - id
+        - kind
+        - package_id
+        - strand_count
+        - created_at
+        - claimed_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [write, read]
+          description: |
+            `write`: store a design in the vault and send back a first read.
+            `read`: read a stored sequence back for a recovery.
+        package_id:
+          type: string
+          format: uuid
+          description: The key under which the lab stores and finds the sequence.
+        strand_count:
+          type: integer
+          minimum: 0
+          description: The number of strands, to show the operator the size of the job.
+        created_at:
+          type: string
+          format: date-time
+        claimed_at:
+          type: string
+          format: date-time
+
+    LabJobCompletion:
+      type: object
+      description: Optional facts about how the job went.
+      properties:
+        error_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: For a read job, the share of wrong letters in the read (0.01 is 1%).
+
+    LabJobFailure:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why, in words for people.
+          example: The operator refused the write.
+
+    Error:
+      type: object
+      description: The one format of every error answer.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: A stable name for programs to test.
+              enum:
+                - bad_request
+                - unauthorized
+                - not_found
+                - invalid_status
+                - design_purged
+                - too_large
+                - checksum_mismatch
+                - internal
+            message:
+              type: string
+              description: An explanation for people. May change; do not test it.
+
+  responses:
+    BadRequest:
+      description: The request is malformed (a missing or invalid parameter or body).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: bad_request
+              message: The query parameter file_name is required.
+    Unauthorized:
+      description: The token is missing, invalid, or not the kind this endpoint accepts.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: unauthorized
+              message: A valid bearer token is required.
+    NotFound:
+      description: No such package or job, or it belongs to someone else.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: not_found
+              message: Package not found.
+    Conflict:
+      description: The package or job is not in a status that allows this.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: invalid_status
+              message: Recovery can be requested when the package is vaulted or restored; it is encoded.
+    Gone:
+      description: The platform no longer holds this; it was deleted after vaulting.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: design_purged
+              message: The design was deleted when the package was vaulted.
+    TooLarge:
+      description: The body is larger than the platform accepts.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: too_large
+              message: The file is larger than the 10 MB limit.
+    ChecksumMismatch:
+      description: The bytes received do not match the X-Content-SHA256 header.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: checksum_mismatch
+              message: The SHA-256 of the body differs from the X-Content-SHA256 header.

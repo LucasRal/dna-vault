@@ -1,0 +1,8 @@
+extends:
+  - recommended
+
+rules:
+  # This is a private demo with no licence to name.
+  info-license: off
+  # The only server for now is the local one.
+  no-server-example.com: off

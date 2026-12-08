@@ -3,6 +3,10 @@
 
 GO_MODULES := api lab
 
+# The OpenAPI validator, pinned to one version so every machine checks the
+# same rules. npx downloads it on first use and keeps it in npm's cache.
+OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
+
 .PHONY: test lint fmt e2e
 
 test:
@@ -19,6 +23,7 @@ lint:
 		echo "$$unformatted"; \
 		exit 1; \
 	fi
+	$(OPENAPI_LINT) api/openapi.yaml
 
 fmt:
 	cd codec && cargo fmt
