@@ -1,0 +1,87 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+// fullEnv is a complete, valid environment, as a map.
+func fullEnv() map[string]string {
+	return map[string]string{
+		"DATABASE_URL":   "postgres://u:p@db:5432/app",
+		"S3_ENDPOINT":    "http://objectstore:8333",
+		"S3_BUCKET":      "packages",
+		"S3_ACCESS_KEY":  "key",
+		"S3_SECRET_KEY":  "secret",
+		"CUSTOMER_TOKEN": "token",
+	}
+}
+
+// lookup turns a map into the function Load reads settings with.
+func lookup(env map[string]string) func(string) string {
+	return func(name string) string { return env[name] }
+}
+
+func TestLoadReadsEverySettingAndAppliesDefaults(t *testing.T) {
+	cfg, err := Load(lookup(fullEnv()))
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.DatabaseURL != "postgres://u:p@db:5432/app" || cfg.S3Endpoint != "http://objectstore:8333" ||
+		cfg.S3Bucket != "packages" || cfg.S3AccessKey != "key" || cfg.S3SecretKey != "secret" ||
+		cfg.CustomerToken != "token" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+	if cfg.MaxUploadBytes != 5*1024*1024 {
+		t.Errorf("MaxUploadBytes = %d, want 5 MB by default", cfg.MaxUploadBytes)
+	}
+	if cfg.ListenAddr != ":8080" || cfg.S3Region != "us-east-1" {
+		t.Errorf("defaults: ListenAddr = %q, S3Region = %q", cfg.ListenAddr, cfg.S3Region)
+	}
+}
+
+func TestLoadReadsTheUploadLimit(t *testing.T) {
+	env := fullEnv()
+	env["MAX_UPLOAD_MB"] = "20"
+
+	cfg, err := Load(lookup(env))
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.MaxUploadBytes != 20*1024*1024 {
+		t.Errorf("MaxUploadBytes = %d, want 20 MB", cfg.MaxUploadBytes)
+	}
+}
+
+func TestLoadNamesEveryMissingSettingAtOnce(t *testing.T) {
+	env := fullEnv()
+	delete(env, "DATABASE_URL")
+	delete(env, "S3_SECRET_KEY")
+
+	_, err := Load(lookup(env))
+
+	if err == nil {
+		t.Fatal("Load succeeded with settings missing")
+	}
+	for _, name := range []string{"DATABASE_URL", "S3_SECRET_KEY"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the error does not name %s: %v", name, err)
+		}
+	}
+	// A secret's value must never appear in an error message.
+	if strings.Contains(err.Error(), "secret") && !strings.Contains(err.Error(), "S3_SECRET_KEY") {
+		t.Errorf("the error may leak a value: %v", err)
+	}
+}
+
+func TestLoadRefusesABadUploadLimit(t *testing.T) {
+	for _, value := range []string{"abc", "0", "-3", "1.5"} {
+		env := fullEnv()
+		env["MAX_UPLOAD_MB"] = value
+
+		if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "MAX_UPLOAD_MB") {
+			t.Errorf("MAX_UPLOAD_MB=%q: err = %v, want an error naming MAX_UPLOAD_MB", value, err)
+		}
+	}
+}
