@@ -1,0 +1,26 @@
+# Local and server runtime. Settings come from environment variables; Compose
+# reads them from .env (see .env.example). The defaults after ":-" are for
+# local development only.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dnavault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dnavault}
+      POSTGRES_DB: ${POSTGRES_DB:-dnavault}
+    ports:
+      # Published on this machine only, not on the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # From version 18 the image keeps its data under /var/lib/postgresql.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # $$ passes a literal $ to the container, so its own variables are used.
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:
