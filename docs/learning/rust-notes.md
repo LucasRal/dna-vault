@@ -280,3 +280,108 @@ number types silently; `as` is always written out.
 
 First seen: `DATA_LEN: usize` in `codec/src/ecc.rs`; `data.len() as u64` in
 `header.rs`.
+
+## Random numbers and seeding
+
+A random number generator in a program is a formula with a small internal state.
+Each call computes a number from the state and then changes the state. The
+starting state is the **seed**: the same seed always gives the same sequence.
+
+```rust
+let mut rng = StdRng::seed_from_u64(42);
+rng.random_bool(0.01);    // true with probability 1%
+rng.random_range(1..=3);  // 1, 2 or 3
+```
+
+That is what makes a corrupted file reproducible: `--seed 42` damages the same
+letters every time, so a test or a demo behaves the same on every run.
+
+The functions come from the `rand` crate: `StdRng` is the generator,
+`SeedableRng` the trait that provides `seed_from_u64`, and `RngExt` the trait
+that provides `random_bool` and `random_range`. A trait's methods are only
+usable where the trait is imported with `use`.
+
+First seen: `codec/src/noise.rs` (lesson 1.4).
+
+## &mut: borrowing to modify
+
+`&T` lends a value read-only. `&mut T` lends it with permission to change it.
+
+```rust
+pub fn corrupt(fasta: &str, rate: f64, rng: &mut StdRng) -> String
+```
+
+`rng` is `&mut` because drawing a number changes the generator's state. The text
+is `&str` because we only read it. The caller writes `&mut rng` at the call, so
+it is visible there too that the value may change:
+
+```rust
+let mut rng = StdRng::seed_from_u64(seed);        // `mut`: it will change
+let noisy = codec::noise::corrupt(&fasta, rate, &mut rng);
+```
+
+Only one `&mut` to a value can exist at a time, and no `&` alongside it. The
+compiler enforces it, which is why two parts of a program can never change the
+same value behind each other's back.
+
+First seen: `corrupt` in `codec/src/noise.rs`.
+
+## Closures that capture
+
+A closure can use variables from the code around it. That is the difference with
+a plain function.
+
+```rust
+let letters = line.chars().map(|letter| {
+    match Base::from_char(letter) {
+        Some(base) if rng.random_bool(rate) => other_base(base, rng).to_char(),
+        _ => letter,
+    }
+});
+```
+
+`letter` is the parameter; `rate` and `rng` are **captured** from `corrupt`. The
+compiler picks the lightest capture that works: `rate` is only read, `rng` is
+used mutably because drawing changes it. While the closure exists, nothing else
+may touch `rng`.
+
+`Some(base) if ...` is a match arm with a **guard**: the arm is taken only if
+the pattern matches and the condition is true.
+
+First seen: `corrupt` in `codec/src/noise.rs`; a read-only capture is in
+`codec/examples/measure.rs`.
+
+## Debug and release builds
+
+| | Debug (default) | Release (`--release`) |
+| --- | --- | --- |
+| Commands | `cargo build`, `cargo run`, `cargo test` | add `--release` |
+| Compiling | fast | slower |
+| Running | slow | often 10 to 50 times faster |
+| Extra checks | yes, for example a panic on number overflow | no |
+| Output folder | `target/debug/` | `target/release/` |
+
+Use debug while writing code and running tests; use release to measure speed, to
+run heavy work, and for the binary that ships (the Docker image in a later
+block).
+
+First seen: `cargo run --release --example measure` (lesson 1.4).
+
+## Examples
+
+Files in `examples/` are small programs that use the library as an outside user
+would, seeing only what is `pub`. Run one with `cargo run --example measure`.
+They are compiled by `cargo test` and checked by clippy, but are not part of the
+`codec` program.
+
+## Panic or Result
+
+A `Result` is for failures that depend on the data or the outside world: a
+damaged file, a missing file. The caller is expected to handle them.
+
+A panic (`assert!`, `unwrap`, `expect`) stops the program and is for mistakes in
+the code itself. `corrupt` panics if the rate is not between 0 and 1, because
+only a programming error can cause that; the command line checks the user's
+value first and reports it properly.
+
+First seen: `assert!` in `corrupt`, `parse_rate` in `codec/src/main.rs`.
