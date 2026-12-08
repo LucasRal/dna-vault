@@ -1,0 +1,20 @@
+# Local settings (copy .env.example to .env)
+.env
+
+# Rust build output
+codec/target/
+
+# Go build output
+api/api
+lab/lab
+*.test
+*.out
+
+# Portal (added in block D5)
+node_modules/
+.next/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
