@@ -3,9 +3,9 @@
 #
 # It starts the whole stack in Docker, plays the part of the browser with
 # openssl and curl, and checks what the platform did. Today it covers the
-# upload, the encoding (block D2) and the approved write to the lab's vault
-# (block D3). Later steps add the purge, recovery at 1% errors and the clean
-# failure at 4%.
+# upload, the encoding (block D2), the approved write to the lab's vault, the
+# read-back check and the purge (block D3). Later steps add recovery at 1%
+# errors and the clean failure at 4%.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -35,6 +35,8 @@ cleanup() {
     if [ "$status" -ne 0 ]; then
         printf '\n-- api logs --\n' >&2
         docker compose logs --tail 40 api >&2 || true
+        printf '\n-- worker logs --\n' >&2
+        docker compose logs --tail 40 worker >&2 || true
         printf '\n-- lab logs --\n' >&2
         docker compose logs --tail 40 lab >&2 || true
     fi
@@ -192,20 +194,72 @@ echo "job $JOB waits on the operator page; vault empty, package still awaiting_w
 step "The operator approves: the sequence lands in the vault"
 STATUS="$(curl -sS -o "$WORK/approve.html" -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB/approve")"
 [ "$STATUS" = 303 ] || fail "approving answered $STATUS, want 303: $(cat "$WORK/approve.html")"
-grep -q '"status":"written"' <(curl -sS -H "$AUTH" "$API/packages/$ID") \
+# The worker may verify within a second, so the package is written or, already,
+# vaulted. What the audit trail must show either way is that it was written.
+grep -Eq '"status":"(written|vaulted)"' <(curl -sS -H "$AUTH" "$API/packages/$ID") \
     || fail "the package is not written: $(curl -sS -H "$AUTH" "$API/packages/$ID")"
 docker compose exec -T lab test -f "/vault/$ID.fasta" || fail "no file /vault/$ID.fasta in the lab container"
 VAULT_SHA="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)"
 [ "$VAULT_SHA" = "$(sha256_of "$WORK/design.fasta")" ] || fail "the vault file differs from the design"
 [ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'write' AND status = 'done'")" = 1 ] \
     || fail "the write job is not done"
-[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action IN ('design.fetched', 'package.written')")" = 2 ] \
-    || fail "the fetch and the write are not in the audit trail"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action IN ('design.fetched', 'reads.received', 'package.written')")" = 3 ] \
+    || fail "the fetch, the read-back and the write are not in the audit trail"
 # The vault is the lab's alone: no other container has it.
 for service in api worker; do
     docker compose exec -T "$service" test ! -e /vault || fail "the $service container can see /vault"
 done
 echo "written; /vault/$ID.fasta equals the design; only the lab mounts the vault"
+
+step "The read-back is verified: the package is vaulted and the platform is purged"
+STATUS_NOW=""
+for _ in $(seq 1 60); do
+    STATUS_NOW="$(curl -sS -H "$AUTH" "$API/packages/$ID" | sed -n 's/.*"status":"\([a-z_]*\)".*/\1/p')"
+    [ "$STATUS_NOW" = vaulted ] && break
+    [ "$STATUS_NOW" = failed ] && fail "the package failed: $(curl -sS -H "$AUTH" "$API/packages/$ID")"
+    sleep 1
+done
+[ "$STATUS_NOW" = vaulted ] || fail "still $STATUS_NOW after 60 seconds"
+# Rule 3: nothing of the package is left on the platform. The whole bucket is
+# listed, not one prefix: the upload, the design and the read are all gone.
+bucket_objects() {
+    local listing
+    # A listing that fails must fail the run, not look like an empty bucket.
+    listing="$(curl -sS --fail --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+        "$S3/$S3_BUCKET?list-type=2")" || fail "could not list the bucket"
+    grep -q '<ListBucketResult' <<<"$listing" || fail "unexpected bucket listing: $listing"
+    grep -o '<Key>[^<]*</Key>' <<<"$listing" || true
+}
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "the bucket is not empty after the purge: $LEFT"
+[ "$(psql_count "SELECT count(*) FROM packages WHERE id = '$ID' AND upload_key IS NULL AND design_key IS NULL AND purged_at IS NOT NULL AND verified_at IS NOT NULL")" = 1 ] \
+    || fail "the package row still points at a file, or has no purge date"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND reads_key IS NOT NULL")" = 0 ] \
+    || fail "a job still points at the deleted read"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'verify' AND status = 'done'")" = 1 ] \
+    || fail "the verify job is not done"
+# In the audit trail, the check comes before the purge, and the purge before vaulted.
+ORDER="$(docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
+    "SELECT string_agg(action, ' ' ORDER BY id) FROM audit_events WHERE package_id = '$ID' AND action IN ('package.verified', 'package.purged', 'package.vaulted')" | tr -d '\r\n')"
+[ "$ORDER" = "package.verified package.purged package.vaulted" ] || fail "audit order is: $ORDER"
+# The purge relies on "delete" meaning "make sure it is gone": check how this
+# object store answers for an object that never existed.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE --aws-sigv4 "aws:amz:us-east-1:s3" \
+    --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" "$S3/$S3_BUCKET/uploads/never-existed")"
+[ "$STATUS" = 204 ] || [ "$STATUS" = 404 ] || fail "deleting a missing object answered $STATUS, want 204 or 404"
+echo "vaulted; bucket empty; no row points at a file; audit: verified, purged, vaulted"
+echo "(the object store answers $STATUS when deleting a missing object)"
+
+step "The vault still holds the sequence, and it is the only copy"
+[ "$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)" = "$(sha256_of "$WORK/design.fasta")" ] \
+    || fail "the vault file is missing or changed after the purge"
+echo "/vault/$ID.fasta is intact"
+
+step "The design preview now answers 410"
+STATUS="$(curl -sS -o "$WORK/gone.json" -w '%{http_code}' -H "$AUTH" "$API/packages/$ID/design-preview")"
+[ "$STATUS" = 410 ] || fail "the preview answered $STATUS after vaulting, want 410: $(cat "$WORK/gone.json")"
+grep -q '"code":"design_purged"' "$WORK/gone.json" || fail "unexpected error: $(cat "$WORK/gone.json")"
+echo "gone (410 design_purged)"
 
 step "A wrong checksum is refused and leaves nothing behind"
 WRONG="$(printf 'x' | openssl dgst -sha256 -r | cut -d' ' -f1)"
@@ -215,11 +269,10 @@ STATUS="$(curl -sS -o "$WORK/refused.json" -w '%{http_code}' -X POST \
 [ "$STATUS" = 422 ] || fail "a wrong checksum answered $STATUS, want 422"
 grep -q '"code":"checksum_mismatch"' "$WORK/refused.json" || fail "unexpected error: $(cat "$WORK/refused.json")"
 [ "$(psql_count "SELECT count(*) FROM packages")" = 1 ] || fail "the refused upload created a package"
-[ "$(psql_count "SELECT count(*) FROM jobs")" = 2 ] || fail "the refused upload created a job"
-OBJECTS="$(curl -sS --fail --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
-    "$S3/$S3_BUCKET?list-type=2&prefix=uploads/" | grep -o '<Key>' | wc -l | tr -d ' ')"
-[ "$OBJECTS" = 1 ] || fail "$OBJECTS objects in the store, want 1"
-echo "refused (422), still 1 package and 1 uploaded object"
+[ "$(psql_count "SELECT count(*) FROM jobs")" = 3 ] || fail "the refused upload created a job"
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "the refused upload left an object behind: $LEFT"
+echo "refused (422), still 1 package and an empty bucket"
 
 step "A file over the limit is refused"
 head -c 1100000 /dev/urandom > "$WORK/big.bin"
@@ -261,5 +314,46 @@ grep -q 'Not this one: the order was cancelled.' "$WORK/rejected.json" || fail "
 docker compose exec -T lab test ! -e "/vault/$ID2.fasta" || fail "a rejected package is in the vault"
 [ "$(docker compose exec -T lab sh -c 'ls /vault/*.fasta | wc -l' | tr -d '[:space:]')" = 1 ] || fail "the vault does not hold exactly 1 sequence"
 echo "failed with the operator's reason; the vault still holds 1 sequence"
+
+step "A sequence that does not match the file is caught: failed, nothing deleted"
+# A third package. Before the operator approves, its design is swapped in the
+# object store for a perfectly valid design of DIFFERENT bytes. The lab writes
+# what it is given; the read-back then decodes cleanly, to the wrong file.
+# Only the comparison with the checksum recorded at upload can catch that.
+head -c 2000 /dev/urandom > "$WORK/third.bin"
+curl -sS -o "$WORK/third.json" -X POST \
+    -H "$AUTH" -H 'Content-Type: application/octet-stream' -H "X-Content-SHA256: $(sha256_of "$WORK/third.bin")" \
+    --data-binary "@$WORK/third.bin" "$API/packages?file_name=third.bin.enc"
+ID3="$(sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' "$WORK/third.json")"
+[ -n "$ID3" ] || fail "no package id in: $(cat "$WORK/third.json")"
+JOB3="$(wait_for_job "$ID3")"
+[ -n "$JOB3" ] || fail "the third write job never appeared on the operator page"
+docker compose exec -T worker sh -c \
+    'head -c 2000 /dev/urandom > /tmp/o.bin && codec encode /tmp/o.bin /tmp/o.fasta && cat /tmp/o.fasta; rm -f /tmp/o.bin /tmp/o.fasta' \
+    > "$WORK/other.fasta"
+grep -q '^>strand_000001$' "$WORK/other.fasta" || fail "could not build the other design"
+curl -sS --fail -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+    --data-binary "@$WORK/other.fasta" "$S3/$S3_BUCKET/designs/$ID3.fasta" || fail "could not swap the design"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB3/approve")"
+[ "$STATUS" = 303 ] || fail "approving the third job answered $STATUS, want 303"
+STATUS_NOW=""
+for _ in $(seq 1 60); do
+    STATUS_NOW="$(curl -sS -H "$AUTH" "$API/packages/$ID3" | sed -n 's/.*"status":"\([a-z_]*\)".*/\1/p')"
+    [ "$STATUS_NOW" = failed ] && break
+    [ "$STATUS_NOW" = vaulted ] && fail "a package whose sequence does not match its file was vaulted"
+    sleep 1
+done
+[ "$STATUS_NOW" = failed ] || fail "still $STATUS_NOW after 60 seconds"
+grep -q 'does not match the file' <(curl -sS -H "$AUTH" "$API/packages/$ID3") || fail "unexpected failure reason: $(curl -sS -H "$AUTH" "$API/packages/$ID3")"
+# Nothing was deleted: the upload, the design and the read are all still there.
+LEFT="$(bucket_objects)"
+for key in "uploads/$ID3" "designs/$ID3.fasta" "reads/$JOB3.fasta"; do
+    grep -q "<Key>$key</Key>" <<<"$LEFT" || fail "$key was deleted although the check failed"
+done
+[ "$(psql_count "SELECT count(*) FROM packages WHERE id = '$ID3' AND upload_key IS NOT NULL AND design_key IS NOT NULL AND purged_at IS NULL AND verified_at IS NULL")" = 1 ] \
+    || fail "the failed package lost a pointer or was marked verified or purged"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID3' AND action IN ('package.verified', 'package.purged', 'package.vaulted')")" = 0 ] \
+    || fail "the audit trail says the failed package was verified or purged"
+echo "failed: the read-back decodes, but not to the uploaded file; all 3 objects kept"
 
 printf '\ne2e passed\n'
