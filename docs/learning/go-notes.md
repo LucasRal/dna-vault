@@ -169,3 +169,140 @@ First seen: `api/internal/httpapi/router.go`.
 
 `docker buildx build --platform linux/amd64,linux/arm64 api` builds both
 architectures from the same file.
+
+## Running another program: os/exec
+
+The worker runs the Rust codec the way a shell would, with `os/exec`:
+
+```go
+ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+defer cancel()
+
+cmd := exec.CommandContext(ctx, r.Path, "encode", in, out)
+var stderr bytes.Buffer
+cmd.Stderr = &stderr
+err := cmd.Run()   // start it and wait
+```
+
+- **Arguments are a list, not a string.** No shell is involved, so a strange
+  file name can never be read as a command.
+- **The context is the timeout.** When it expires, Go kills the process.
+- **stderr goes into a buffer**, so a failure can be saved with the codec's
+  own words.
+- **Three ways to fail, told apart after `Run`:** the deadline passed
+  (`ctx.Err()` is `DeadlineExceeded`); the program exited with a non-zero code
+  (`errors.As(err, &exitErr)` with `*exec.ExitError`); or it never started
+  (anything else).
+
+The first two mean "the codec said no": the package fails. The third means our
+set-up is wrong, so the job is left to be retried. That distinction is why
+`codec.Error` is its own type.
+
+First seen: `api/internal/codec/codec.go` (lesson 2.3).
+
+## The ticker loop
+
+A background process that does something every second:
+
+```go
+ticker := time.NewTicker(w.PollEvery)
+defer ticker.Stop()
+
+for {
+    w.tick(ctx)
+
+    select {
+    case <-ctx.Done():
+        return nil
+    case <-ticker.C:
+    }
+}
+```
+
+`ticker.C` is a channel that receives a value at each interval. `select` waits
+on several channels and continues with whichever is ready first. Here: the next
+tick, or the request to stop.
+
+The JavaScript equivalent is `setInterval`, with two differences. The loop is
+ordinary sequential code, so a round that takes three seconds simply delays the
+next one: rounds never overlap. And stopping is part of the loop, not a
+separate `clearInterval` somewhere else.
+
+First seen: `Run` in `api/internal/worker/worker.go`.
+
+## Context cancellation, and when not to follow it
+
+`ctx.Done()` is a channel that closes when the context is cancelled.
+`ctx.Err()` is `nil` until then. Cancellation flows downward: cancel a context
+and everything derived from it is cancelled too.
+
+In the worker, the context from `signal.NotifyContext` is cancelled by Ctrl+C
+or `docker stop`. Three places react, each differently:
+
+| Where | What it does on shutdown |
+| --- | --- |
+| The `select` in `Run` | Leaves the loop |
+| `for ctx.Err() == nil` in `tick` | Does not start another job |
+| The job in progress | **Keeps going**, on `context.WithoutCancel(ctx)` with its own timeout |
+
+The third is deliberate. A half-done job dropped at shutdown would stay claimed
+until it goes stale, minutes later. Finishing it takes under a second, well
+inside the ten seconds Docker allows before it kills a container.
+
+So graceful shutdown means: stop taking new work, finish what is in hand, exit
+with code 0.
+
+First seen: `RunOnce` in `api/internal/worker/worker.go`.
+
+## Goroutines, WaitGroup and Mutex
+
+`go f()` runs `f` concurrently. The tests use it to act as two workers at once:
+
+- `sync.WaitGroup` waits for a set of goroutines to finish (`Add`, `Done`,
+  `Wait`).
+- `sync.Mutex` lets one goroutine at a time touch shared data (`Lock`,
+  `Unlock`). A plain map is not safe to write from two goroutines.
+- Closing a channel releases everyone waiting on it at once, which is how the
+  test starts eight claims at the same instant.
+
+The production code needs none of this for exclusivity: PostgreSQL's row locks
+do that job. The worker itself runs one job at a time.
+
+First seen: `api/internal/store/jobs_integration_test.go`.
+
+## Functions as arguments
+
+`inTx` runs a function inside a transaction and commits or rolls back depending
+on what it returns:
+
+```go
+return s.inTx(ctx, func(tx pgx.Tx) error {
+    // several statements...
+    return nil // commit; any error rolls everything back
+})
+```
+
+It is the same idea as passing a callback in JavaScript, and it keeps
+begin/commit/rollback in one place instead of in every function.
+
+First seen: `api/internal/store/jobs.go`.
+
+## The three stages of the worker image
+
+`api/Dockerfile.worker` builds an image that holds two programs written in two
+languages. It is built from the repository root, because it needs both
+`codec/` and `api/`.
+
+1. **codec** (`rust:1.100-alpine`): compiles the Rust codec into one static
+   file. The Alpine variant links against musl, so the result runs on any
+   Linux. Cache mounts keep downloaded crates and compiled dependencies between
+   builds.
+2. **worker** (`golang:1.27-alpine`): compiles the Go worker, exactly like the
+   API's build stage.
+3. **runtime** (`alpine:3.23`): a minimal Linux, a non-root user, and the two
+   programs copied in with `COPY --from=<stage>`. About 32 MB. Neither
+   compiler and no source code ship.
+
+The Go stage cross-compiles on the build machine's own CPU. The Rust stage runs
+on the target CPU, so building for the other architecture goes through
+emulation: slower, but with nothing extra to configure.
