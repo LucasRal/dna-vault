@@ -1,0 +1,62 @@
+# syntax=docker/dockerfile:1
+
+# The worker image holds two programs written in two languages: the Go worker
+# and the Rust codec it runs. Three stages: one per compiler, then a small
+# final image that receives only the two compiled programs.
+#
+# The build needs both codec/ and api/, so it is built from the repository
+# root:   docker build -f api/Dockerfile.worker .
+
+# ---- Stage 1: build the codec (Rust) ---------------------------------------
+# The Alpine variant of the Rust image links against musl, a small C library,
+# and produces a static binary: one file that runs on any Linux, including the
+# Alpine runtime below.
+#
+# Unlike the Go stage, this one runs on the TARGET platform. Building for
+# another CPU therefore goes through emulation: slower, but with no
+# cross-compilation set-up to maintain.
+FROM rust:1.100-alpine AS codec
+
+# The C headers that Rust's standard library links against.
+RUN apk add --no-cache musl-dev
+
+WORKDIR /src
+COPY codec/ ./
+
+# --locked: use exactly the versions in Cargo.lock, or fail.
+# The two cache mounts keep downloaded crates and compiled dependencies
+# between builds, on the build machine only: they are not part of any image.
+# That is why the binary is copied out of target/ in the same step.
+ARG TARGETARCH
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target,id=codec-target-${TARGETARCH} \
+    cargo build --release --locked --bin codec \
+    && mkdir -p /out && cp target/release/codec /out/codec
+
+# ---- Stage 2: build the worker (Go) ----------------------------------------
+# Same as the build stage of api/Dockerfile, for ./cmd/worker.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS worker
+
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /src
+COPY api/go.mod api/go.sum ./
+RUN go mod download
+
+COPY api/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
+
+# ---- Stage 3: run ----------------------------------------------------------
+# Neither compiler ships: only the two programs, side by side on the PATH, so
+# the worker finds the codec by its name.
+FROM alpine:3.23 AS runtime
+
+RUN adduser -D -u 10001 app
+USER app
+
+COPY --from=codec /out/codec /usr/local/bin/codec
+COPY --from=worker /out/worker /usr/local/bin/worker
+
+ENTRYPOINT ["worker"]

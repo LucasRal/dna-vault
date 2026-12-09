@@ -17,7 +17,8 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 
 - The portal sends only encrypted bytes to the API.
 - The codec is a command-line program (pure computation, no network). A Go
-  worker runs it.
+  worker (`api/cmd/worker`, same module as the API) claims jobs from
+  PostgreSQL and runs it.
 - Every arrow into the lab starts from the lab: it pulls its jobs from the API.
 
 ## Commands
@@ -29,7 +30,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, and validates `api/openapi.yaml` |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
-| `docker compose up -d --build` | Starts PostgreSQL, the object store and the API (settings from `.env`, see `.env.example`) |
+| `docker compose up -d --build` | Starts PostgreSQL, the object store, the API and the codec worker (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
 

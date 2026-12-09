@@ -71,6 +71,30 @@ services:
       retries: 10
       start_period: 5s
 
+  # The codec worker: takes encode jobs from the database and runs the Rust
+  # codec on them. It publishes no port: nothing calls it, it pulls its work.
+  worker:
+    build:
+      # Built from the repository root: the image needs codec/ and api/.
+      context: .
+      dockerfile: api/Dockerfile.worker
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-dnavault}:${POSTGRES_PASSWORD:-dnavault}@postgres:5432/${POSTGRES_DB:-dnavault}?sslmode=disable
+      S3_ENDPOINT: http://objectstore:8333
+      S3_BUCKET: ${S3_BUCKET:-packages}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-dnavault}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-dnavault-secret}
+      POLL_INTERVAL: ${POLL_INTERVAL:-1s}
+      STALE_AFTER: ${STALE_AFTER:-5m}
+      CODEC_TIMEOUT: ${CODEC_TIMEOUT:-2m}
+    depends_on:
+      # The api applies the migrations at start-up; the worker waits for it,
+      # so the tables exist before its first query.
+      api:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   objectstore-data:

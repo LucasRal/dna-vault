@@ -1,0 +1,13 @@
+# For images built from the repository root (the worker). Only codec/ and api/
+# are needed; leaving the rest out keeps builds fast and the cache stable.
+.git
+.env
+docs
+lab
+portal
+scripts
+codec/target
+codec/tests
+codec/examples
+**/*_test.go
+**/*.md
