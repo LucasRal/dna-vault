@@ -93,6 +93,30 @@ func (v *Vault) Save(id string, design io.Reader) (int64, error) {
 	return written, nil
 }
 
+// Read opens the stored sequence of a package and returns it with its size.
+// The caller must Close it.
+//
+// In this simulated lab, reading is opening the file: every letter comes back
+// as it was written (0% errors). The recovery lessons add a reader that
+// injects read errors, to imitate real sequencing.
+func (v *Vault) Read(id string) (io.ReadCloser, int64, error) {
+	if !packageID.MatchString(id) {
+		return nil, 0, fmt.Errorf("refusing to read %q: not a package id", id)
+	}
+	file, err := os.Open(v.Path(id))
+	if err != nil {
+		// %w keeps the original error inside, so a caller can still ask
+		// errors.Is(err, os.ErrNotExist).
+		return nil, 0, fmt.Errorf("read sequence: %w", err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, 0, fmt.Errorf("read sequence: %w", err)
+	}
+	return file, info.Size(), nil
+}
+
 // List returns the stored sequences, newest first.
 func (v *Vault) List() ([]Item, error) {
 	entries, err := os.ReadDir(v.dir)

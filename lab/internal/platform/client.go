@@ -90,6 +90,16 @@ func (c *Client) Design(ctx context.Context, jobID string) (io.ReadCloser, error
 	return resp.Body, nil
 }
 
+// SendReads sends what the lab read back from the vault, as FASTA text. size
+// is the number of bytes reads will give.
+func (c *Client) SendReads(ctx context.Context, jobID string, reads io.Reader, size int64) error {
+	resp, err := c.send(ctx, http.MethodPut, "/lab/jobs/"+jobID+"/reads", reads, size, "text/plain")
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 // Complete reports that the job was done.
 func (c *Client) Complete(ctx context.Context, jobID string) error {
 	resp, err := c.do(ctx, http.MethodPost, "/lab/jobs/"+jobID+"/complete", nil)
@@ -117,18 +127,26 @@ func (c *Client) Fail(ctx context.Context, jobID, reason string) error {
 // response, whose body the caller must close. Any other answer becomes an
 // *Error.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
+	if body == nil {
+		return c.send(ctx, method, path, nil, 0, "")
 	}
+	return c.send(ctx, method, path, bytes.NewReader(body), int64(len(body)), "application/json")
+}
+
+// send is do for a body that is a stream of a known size, such as a file.
+func (c *Client) send(ctx context.Context, method, path string, body io.Reader, size int64, contentType string) (*http.Response, error) {
 	// The context travels with the request: cancelling it aborts the call.
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
+		// Go can only guess the length of a few in-memory readers. For a
+		// file we state it, so the request carries a Content-Length and the
+		// platform can refuse an oversize body before receiving it.
+		req.ContentLength = size
 	}
 
 	resp, err := c.http.Do(req)

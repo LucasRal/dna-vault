@@ -32,6 +32,9 @@ type fakePlatform struct {
 	failed      map[string]string // job id -> reason
 	designErr   error
 	completeErr error
+	readsErr    error
+	reads       map[string]string // job id -> the read-back the lab sent
+	events      []string          // what the lab told the platform, in order
 
 	// When set, Design waits on this channel: a way to hold an approval
 	// half-way and see what a second click does.
@@ -65,6 +68,27 @@ func (f *fakePlatform) Design(_ context.Context, id string) (io.ReadCloser, erro
 	return io.NopCloser(bytes.NewReader([]byte(text))), nil
 }
 
+func (f *fakePlatform) SendReads(_ context.Context, id string, reads io.Reader, size int64) error {
+	data, err := io.ReadAll(reads)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readsErr != nil {
+		return f.readsErr
+	}
+	if int64(len(data)) != size {
+		return errors.New("the announced size differs from what was sent")
+	}
+	if f.reads == nil {
+		f.reads = map[string]string{}
+	}
+	f.reads[id] = string(data)
+	f.events = append(f.events, "reads")
+	return nil
+}
+
 func (f *fakePlatform) Complete(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -75,6 +99,7 @@ func (f *fakePlatform) Complete(_ context.Context, id string) error {
 		return f.completeErr
 	}
 	f.completed = append(f.completed, id)
+	f.events = append(f.events, "complete")
 	return nil
 }
 
@@ -389,5 +414,47 @@ func TestRunPollsUntilCancelled(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after being cancelled")
+	}
+}
+
+func TestTheReadBackIsSentBeforeTheJobIsReportedDone(t *testing.T) {
+	st, p, v := newStation(t)
+
+	if err := st.Approve(context.Background(), jobID); err != nil {
+		t.Fatalf("Approve failed: %v", err)
+	}
+
+	// What is sent is what the VAULT holds, read back from disk: that is the
+	// evidence the platform checks before deleting its own copies.
+	stored, err := os.ReadFile(v.Path(packageID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.reads[jobID] != string(stored) || p.reads[jobID] != design {
+		t.Errorf("the read sent to the platform is %q, want the vault file", p.reads[jobID])
+	}
+	if len(p.events) != 2 || p.events[0] != "reads" || p.events[1] != "complete" {
+		t.Errorf("order = %v, want reads then complete", p.events)
+	}
+}
+
+func TestWithoutTheReadBackTheJobIsNotReportedDone(t *testing.T) {
+	st, p, v := newStation(t)
+	p.readsErr = errors.New("the platform is down")
+
+	if err := st.Approve(context.Background(), jobID); err == nil {
+		t.Fatal("Approve succeeded although the read-back was not delivered")
+	}
+
+	if _, completes, _ := p.calls(); completes != 0 {
+		t.Errorf("the job was reported done without its read-back")
+	}
+	// The sequence stays in the vault and the job stays on the list: the
+	// operator approves again once the platform is back.
+	if _, err := os.Stat(v.Path(packageID)); err != nil {
+		t.Errorf("the vault file is gone: %v", err)
+	}
+	if waiting := st.Waiting(); len(waiting) != 1 || waiting[0].LastError == "" {
+		t.Errorf("waiting = %+v, want the job back with its error", waiting)
 	}
 }

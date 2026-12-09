@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -123,5 +124,33 @@ func TestAPlatformThatIsDownIsAnOrdinaryError(t *testing.T) {
 	var apiErr *Error
 	if err == nil || errors.As(err, &apiErr) {
 		t.Errorf("err = %v, want a connection error, not a *platform.Error", err)
+	}
+}
+
+func TestSendReadsPutsTheTextWithItsLength(t *testing.T) {
+	const read = ">strand_000001\nACGT\n"
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/lab/jobs/j1/reads" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Content-Type"); got != "text/plain" {
+			t.Errorf("Content-Type = %q, want text/plain", got)
+		}
+		// The length is announced up front, so the platform can refuse an
+		// oversize read before receiving it.
+		if r.ContentLength != int64(len(read)) {
+			t.Errorf("Content-Length = %d, want %d", r.ContentLength, len(read))
+		}
+		if body, _ := io.ReadAll(r.Body); string(body) != read {
+			t.Errorf("body = %q", body)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// io.NopCloser hides the reader's type: the client cannot guess the
+	// length and must use the one it is given.
+	err := client.SendReads(context.Background(), "j1", io.NopCloser(strings.NewReader(read)), int64(len(read)))
+	if err != nil {
+		t.Errorf("SendReads failed: %v", err)
 	}
 }

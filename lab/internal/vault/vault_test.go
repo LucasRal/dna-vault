@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,5 +79,31 @@ func TestSaveRefusesAnythingThatIsNotAPackageID(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(v.Dir()))
 	if len(entries) != 1 { // only the vault folder itself
 		t.Errorf("something was written next to the vault: %d entries", len(entries))
+	}
+}
+
+func TestReadGivesBackWhatWasSaved(t *testing.T) {
+	v := open(t)
+	const design = ">strand_000001\nACGT\n"
+	if _, err := v.Save(id, strings.NewReader(design)); err != nil {
+		t.Fatal(err)
+	}
+
+	file, size, err := v.Read(id)
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	defer file.Close()
+
+	got, _ := io.ReadAll(file)
+	if string(got) != design || size != int64(len(design)) {
+		t.Errorf("Read = %q (%d bytes), want the saved design", got, size)
+	}
+
+	if _, _, err := v.Read("cccccccc-cccc-4ccc-8ccc-cccccccccccc"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading a sequence that is not stored: err = %v, want not-exist", err)
+	}
+	if _, _, err := v.Read("../escape"); err == nil {
+		t.Errorf("Read accepted an id that is not a package id")
 	}
 }

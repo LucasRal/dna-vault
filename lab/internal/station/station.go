@@ -34,6 +34,7 @@ var ErrBusy = errors.New("this job is already being processed")
 type Platform interface {
 	Claim(ctx context.Context) (job platform.Job, found bool, err error)
 	Design(ctx context.Context, jobID string) (io.ReadCloser, error)
+	SendReads(ctx context.Context, jobID string, reads io.Reader, size int64) error
 	Complete(ctx context.Context, jobID string) error
 	Fail(ctx context.Context, jobID, reason string) error
 }
@@ -41,6 +42,7 @@ type Platform interface {
 // Vault is what the station needs from the vault.
 type Vault interface {
 	Save(packageID string, design io.Reader) (int64, error)
+	Read(packageID string) (reads io.ReadCloser, size int64, err error)
 }
 
 // Waiting is one job on the operator's list.
@@ -176,7 +178,7 @@ func (s *Station) Waiting() []Waiting {
 }
 
 // Approve carries out a write job: fetch the design, store it in the vault,
-// tell the platform. It is called only by the operator's Approve button.
+// read it back and send that read, tell the platform. It is called only by the operator's Approve button.
 func (s *Station) Approve(ctx context.Context, jobID string) error {
 	job, err := s.begin(jobID)
 	if err != nil {
@@ -207,9 +209,22 @@ func (s *Station) write(ctx context.Context, job platform.Job) error {
 	}
 	slog.Info("sequence stored in the vault", "package", job.PackageID, "bytes", size)
 
-	// Only now, with the file complete on disk, is the platform told. If
-	// this call fails the job stays on the list and Approve can be pressed
-	// again: storing the same design twice gives the same file.
+	// Read the sequence back FROM THE VAULT and send that. Not the bytes
+	// that just came over the network: those would only prove the download
+	// worked. The platform decodes this read and compares checksums before
+	// it deletes its own copies, so it must be what the vault really holds.
+	reads, readSize, err := s.vault.Read(job.PackageID)
+	if err != nil {
+		return fmt.Errorf("read back from the vault: %w", err)
+	}
+	defer reads.Close()
+	if err := s.platform.SendReads(ctx, job.ID, reads, readSize); err != nil {
+		return fmt.Errorf("send the read-back: %w", err)
+	}
+
+	// Only now is the platform told the job is done. If any call above or
+	// this one fails, the job stays on the list and Approve can be pressed
+	// again: every step gives the same result the second time.
 	if err := s.platform.Complete(ctx, job.ID); err != nil {
 		return fmt.Errorf("report to the platform: %w", err)
 	}
