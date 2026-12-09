@@ -443,3 +443,93 @@ single step: the final name either does not exist or holds the whole file. A
 download that is cut half-way leaves nothing behind that looks like a sequence.
 
 First seen: `lab/internal/vault/vault.go`.
+
+## Why verify before delete
+
+After the purge, the lab's vault holds the only copy of the customer's file.
+Deleting is the one step in the whole lifecycle that cannot be undone, so it
+comes last, and only on evidence.
+
+"The lab said done" is not evidence. The evidence is:
+
+1. the lab reads the sequence back **from its vault** (not the bytes it just
+   downloaded, which would only prove the download worked);
+2. the worker runs that read through the real decoder;
+3. the SHA-256 of the result equals the one the browser sent at upload.
+
+The two outcomes are deliberately lopsided:
+
+| The check says | What happens |
+| --- | --- |
+| Any doubt (does not decode, or decodes to other bytes) | The package fails. **Nothing is deleted.** |
+| A match | The upload, the design and the read are deleted, and only then is the package `vaulted` |
+
+The e2e run proves the second row of doubt for real: it swaps a design for a
+valid design of other bytes. The read-back decodes cleanly, to the wrong file,
+and only the comparison with the upload's checksum catches it.
+
+The general rule: put the irreversible step last, and make it depend on a
+check of the thing you are about to rely on.
+
+First seen: `verify` in `api/internal/worker/verify.go` (lesson 3.2).
+
+## Idempotency: safe to run again
+
+An operation is **idempotent** when doing it twice leaves the same result as
+doing it once. `x = 5` is idempotent; `x = x + 1` is not.
+
+It matters because the worker can die at any line. The stale-claim rule then
+gives the same job to a new attempt, which starts again from the top. So every
+step of the verify job is written to be harmless the second time:
+
+| Step | Why repeating it is safe |
+| --- | --- |
+| 1. Check the read | Skipped when the job says it already passed |
+| 2. Record "verified" | One row update in a transaction |
+| 3. Delete three objects | Deleting a missing object succeeds |
+| 4. Record the purge | One transaction: all of it or none |
+
+Two techniques are at work.
+
+**Phrase the operation as a goal, not an action.** `Delete` means "make sure
+no object is under this key", not "remove it and complain if it was not there".
+The object store here answers 204 either way; some answer 404 `NoSuchKey`, and
+the code treats that as success too. But only that: "access denied" or "no such
+bucket" mean we do not know the object is gone, and stay errors.
+
+**Write down a decision before acting on it.** Once a delete has happened, the
+check can no longer be redone, because its inputs may be gone. So `verified_at`
+is saved first. A retry reads it and goes straight to finishing the clean-up.
+Without that note, a crash between two deletes would leave a package that can
+neither be verified again nor vaulted.
+
+The same idea appears on the lab's side: reporting a job done twice is
+accepted, and pressing Approve again after a failure repeats every step with
+the same result.
+
+A test for it does the thing twice on purpose:
+`TestACrashAfterTheFirstDeleteIsRetriedAndEndsVaulted` makes the second delete
+fail, runs the job again, and checks that it ends vaulted with the decoder
+having run once in total.
+
+First seen: `api/internal/worker/verify.go` and `Delete` in
+`api/internal/objectstore/objectstore.go`.
+
+## Testing a client against a stand-in server
+
+`httptest.NewServer` starts a real HTTP server on a local port, inside the
+test. Point the real client at it and you test the real request and response
+handling, with no mocking library:
+
+```go
+srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    w.WriteHeader(http.StatusNotFound)
+    io.WriteString(w, `<Error><Code>NoSuchKey</Code>...</Error>`)
+}))
+t.Cleanup(srv.Close)
+```
+
+That is how the object store's `Delete` is tested for an answer the real store
+in this project never gives (404), and how the lab's platform client is tested.
+
+First seen: `api/internal/objectstore/objectstore_test.go`.
