@@ -3,8 +3,9 @@
 #
 # It starts the whole stack in Docker, plays the part of the browser with
 # openssl and curl, and checks what the platform did. Today it covers the
-# upload and the encoding (block D2). Later blocks add vaulting, recovery at
-# 1% errors and the clean failure at 4%.
+# upload, the encoding (block D2) and the approved write to the lab's vault
+# (block D3). Later steps add the purge, recovery at 1% errors and the clean
+# failure at 4%.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -14,12 +15,15 @@ cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME=dna-vault-e2e
 export POSTGRES_USER=dnavault POSTGRES_PASSWORD=e2e-password POSTGRES_DB=dnavault
-export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080
+export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080 LAB_PORT=28090
 export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
 export CUSTOMER_TOKEN=e2e-customer-token MAX_UPLOAD_MB=1
+export LAB_TOKEN=e2e-lab-token OPERATOR_PASSWORD=e2e-operator-password LAB_POLL_INTERVAL=1s
 
 API="http://127.0.0.1:${API_PORT}"
 S3="http://127.0.0.1:${S3_PORT}"
+LAB="http://127.0.0.1:${LAB_PORT}"
+OPERATOR="operator:${OPERATOR_PASSWORD}"
 AUTH="Authorization: Bearer ${CUSTOMER_TOKEN}"
 WORK="$(mktemp -d)"
 
@@ -31,6 +35,8 @@ cleanup() {
     if [ "$status" -ne 0 ]; then
         printf '\n-- api logs --\n' >&2
         docker compose logs --tail 40 api >&2 || true
+        printf '\n-- lab logs --\n' >&2
+        docker compose logs --tail 40 lab >&2 || true
     fi
     # Remove the containers AND the volumes of this e2e project.
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -42,7 +48,7 @@ trap cleanup EXIT
 # SHA-256 of a file as 64 hex characters, the same on macOS and Linux.
 sha256_of() { openssl dgst -sha256 -r "$1" | cut -d' ' -f1; }
 
-step "Start the stack (postgres, objectstore, api, worker)"
+step "Start the stack (postgres, objectstore, api, worker, lab)"
 docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 docker compose up --build --detach --wait
 
@@ -112,11 +118,12 @@ STRANDS="$(sed -n 's/.*"strand_count":\([0-9]*\).*/\1/p' "$WORK/encoded.json")"
 [ -n "$STRANDS" ] && [ "$STRANDS" -gt 0 ] || fail "no strand count: $(cat "$WORK/encoded.json")"
 [ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'encode' AND status = 'done'")" = 1 ] \
     || fail "the encode job is not done"
-[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'write' AND status = 'queued'")" = 1 ] \
-    || fail "no write job is queued for the lab"
+# The lab may already have claimed it, so both statuses are fine here.
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'write' AND status IN ('queued', 'claimed')")" = 1 ] \
+    || fail "no write job is waiting for the lab"
 [ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action IN ('package.encoded', 'package.awaiting_write')")" = 2 ] \
     || fail "the two status moves are not in the audit trail"
-echo "awaiting_write, $STRANDS strands, write job queued for the lab"
+echo "awaiting_write, $STRANDS strands, a write job for the lab"
 
 step "The design preview shows strands of A, C, G, T"
 STATUS="$(curl -sS -o "$WORK/preview.txt" -w '%{http_code}' -H "$AUTH" "$API/packages/$ID/design-preview")"
@@ -140,6 +147,65 @@ DECODED_SHA="$(docker compose exec -T worker sh -c \
     < "$WORK/design.fasta" | cut -d' ' -f1)"
 [ "$DECODED_SHA" = "$SHA" ] || fail "the design decodes to $DECODED_SHA, want $SHA"
 echo "designs/$ID.fasta decodes to the uploaded bytes"
+
+step "Rule 2: the platform has no address for the lab"
+# The only thing the api and the worker are told about the lab is the token
+# the api checks. Any other setting naming the lab fails the run.
+for service in api worker; do
+    LEAK="$(docker compose exec -T "$service" env | grep -i 'lab' | grep -v '^LAB_TOKEN=' || true)"
+    [ -z "$LEAK" ] || fail "the $service container has a setting about the lab: $LEAK"
+done
+docker compose exec -T worker env | grep -q '^LAB_TOKEN=' && fail "the worker was given the lab token"
+echo "api: LAB_TOKEN only; worker: nothing"
+
+step "The lab took the job, and nothing is written without approval"
+# job_of prints the id of the waiting job for a package, read from the
+# operator page: the form's action is /jobs/<job id>/approve.
+job_of() {
+    # Join the page into one line, keep what follows the package id, and take
+    # the first approve form after it.
+    curl -sS --user "$OPERATOR" "$LAB/" | tr -d '\n' \
+        | grep -o "<code>$1</code>.*" | grep -o '/jobs/[0-9a-f-]*/approve' | head -1 | cut -d/ -f3
+}
+wait_for_job() {
+    local job=""
+    for _ in $(seq 1 30); do
+        job="$(job_of "$1")"
+        [ -n "$job" ] && break
+        sleep 1
+    done
+    echo "$job"
+}
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$LAB/")"
+[ "$STATUS" = 401 ] || fail "the operator page answered $STATUS without a password, want 401"
+JOB="$(wait_for_job "$ID")"
+[ -n "$JOB" ] || fail "the write job never appeared on the operator page"
+sleep 3   # several polls go by, and nobody approves
+docker compose exec -T lab test ! -e "/vault/$ID.fasta" || fail "the vault holds the sequence before any approval"
+grep -q '"status":"awaiting_write"' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "the package moved without approval"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action = 'write.claimed'")" = 1 ] \
+    || fail "the claim is not in the audit trail"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action = 'design.fetched'")" = 0 ] \
+    || fail "the lab fetched the design before any approval"
+echo "job $JOB waits on the operator page; vault empty, package still awaiting_write"
+
+step "The operator approves: the sequence lands in the vault"
+STATUS="$(curl -sS -o "$WORK/approve.html" -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB/approve")"
+[ "$STATUS" = 303 ] || fail "approving answered $STATUS, want 303: $(cat "$WORK/approve.html")"
+grep -q '"status":"written"' <(curl -sS -H "$AUTH" "$API/packages/$ID") \
+    || fail "the package is not written: $(curl -sS -H "$AUTH" "$API/packages/$ID")"
+docker compose exec -T lab test -f "/vault/$ID.fasta" || fail "no file /vault/$ID.fasta in the lab container"
+VAULT_SHA="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)"
+[ "$VAULT_SHA" = "$(sha256_of "$WORK/design.fasta")" ] || fail "the vault file differs from the design"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'write' AND status = 'done'")" = 1 ] \
+    || fail "the write job is not done"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action IN ('design.fetched', 'package.written')")" = 2 ] \
+    || fail "the fetch and the write are not in the audit trail"
+# The vault is the lab's alone: no other container has it.
+for service in api worker; do
+    docker compose exec -T "$service" test ! -e /vault || fail "the $service container can see /vault"
+done
+echo "written; /vault/$ID.fasta equals the design; only the lab mounts the vault"
 
 step "A wrong checksum is refused and leaves nothing behind"
 WRONG="$(printf 'x' | openssl dgst -sha256 -r | cut -d' ' -f1)"
@@ -167,5 +233,33 @@ step "A request without a token is refused"
 STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$API/packages")"
 [ "$STATUS" = 401 ] || fail "no token answered $STATUS, want 401"
 echo "refused (401)"
+
+step "The customer token cannot claim lab jobs, nor the lab token list packages"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" "$API/lab/jobs/claim")"
+[ "$STATUS" = 401 ] || fail "the customer token on /lab/jobs/claim answered $STATUS, want 401"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $LAB_TOKEN" "$API/packages")"
+[ "$STATUS" = 401 ] || fail "the lab token on /packages answered $STATUS, want 401"
+echo "both refused (401)"
+
+step "A second package is rejected by the operator: it fails, nothing is written"
+head -c 2000 /dev/urandom > "$WORK/second.bin"
+curl -sS -o "$WORK/second.json" -X POST \
+    -H "$AUTH" -H 'Content-Type: application/octet-stream' -H "X-Content-SHA256: $(sha256_of "$WORK/second.bin")" \
+    --data-binary "@$WORK/second.bin" "$API/packages?file_name=second.bin.enc"
+ID2="$(sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' "$WORK/second.json")"
+[ -n "$ID2" ] || fail "no package id in: $(cat "$WORK/second.json")"
+JOB2="$(wait_for_job "$ID2")"
+[ -n "$JOB2" ] || fail "the second write job never appeared on the operator page"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB2/reject")"
+[ "$STATUS" = 400 ] || fail "rejecting without a reason answered $STATUS, want 400"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST \
+    --data-urlencode 'reason=Not this one: the order was cancelled.' "$LAB/jobs/$JOB2/reject")"
+[ "$STATUS" = 303 ] || fail "rejecting answered $STATUS, want 303"
+curl -sS -H "$AUTH" "$API/packages/$ID2" > "$WORK/rejected.json"
+grep -q '"status":"failed"' "$WORK/rejected.json" || fail "the rejected package is not failed: $(cat "$WORK/rejected.json")"
+grep -q 'Not this one: the order was cancelled.' "$WORK/rejected.json" || fail "the operator's reason is not on the package"
+docker compose exec -T lab test ! -e "/vault/$ID2.fasta" || fail "a rejected package is in the vault"
+[ "$(docker compose exec -T lab sh -c 'ls /vault/*.fasta | wc -l' | tr -d '[:space:]')" = 1 ] || fail "the vault does not hold exactly 1 sequence"
+echo "failed with the operator's reason; the vault still holds 1 sequence"
 
 printf '\ne2e passed\n'

@@ -20,6 +20,9 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
   worker (`api/cmd/worker`, same module as the API) claims jobs from
   PostgreSQL and runs it.
 - Every arrow into the lab starts from the lab: it pulls its jobs from the API.
+  The API holds no address for the lab; `api/internal/config/rule2_test.go`
+  fails if one appears. The lab (`lab/`, its own Go module, standard library
+  only) keeps the vault on a volume that no other service mounts.
 
 ## Commands
 
@@ -30,7 +33,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, and validates `api/openapi.yaml` |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
-| `docker compose up -d --build` | Starts PostgreSQL, the object store, the API and the codec worker (settings from `.env`, see `.env.example`) |
+| `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker and the lab (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
 

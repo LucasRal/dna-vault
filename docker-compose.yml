@@ -57,6 +57,9 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:-dnavault-secret}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:-dev-customer-token}
+      # The secret the lab presents when it calls. Note what is NOT here:
+      # no address of the lab. The api cannot call what it cannot find.
+      LAB_TOKEN: ${LAB_TOKEN:-dev-lab-token}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
@@ -95,6 +98,34 @@ services:
       objectstore:
         condition: service_healthy
 
+  # The simulated lab. It calls the api (API_URL) to pull its jobs; nothing
+  # calls it. Its one port is the operator page, for a person, published on
+  # this machine only.
+  lab:
+    build: ./lab
+    environment:
+      API_URL: http://api:8080
+      LAB_TOKEN: ${LAB_TOKEN:-dev-lab-token}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-dev-operator-password}
+      VAULT_DIR: /vault
+      LAB_POLL_INTERVAL: ${LAB_POLL_INTERVAL:-3s}
+    ports:
+      - "127.0.0.1:${LAB_PORT:-8090}:8090"
+    volumes:
+      # The vault. This is the only service that mounts it: the platform has
+      # no path to the sequences.
+      - vault-data:/vault
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
 volumes:
   postgres-data:
   objectstore-data:
+  vault-data:
