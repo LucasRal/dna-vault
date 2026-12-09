@@ -1,0 +1,116 @@
+// Package vault is where the lab keeps the DNA sequences: one FASTA file per
+// package, in one folder. In a real lab this would be a freezer; here it is a
+// Docker volume that only the lab's container mounts.
+package vault
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// A package id is a UUID in lower case. Anything else is refused.
+//
+// The id comes from the platform, and it becomes a file name. The lab does not
+// trust the platform with that: an id such as "../../etc/passwd" must never
+// reach the file system. Checking the exact shape is simpler and safer than
+// trying to list every dangerous character.
+var packageID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+const extension = ".fasta"
+
+// Vault is a folder of sequences.
+type Vault struct {
+	dir string
+}
+
+// Item is one stored sequence.
+type Item struct {
+	PackageID string
+	Size      int64
+	StoredAt  time.Time
+}
+
+// Open returns the vault in dir, creating the folder if needed.
+func Open(dir string) (*Vault, error) {
+	// 0o700: only the lab's own user can enter the folder.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("open vault: %w", err)
+	}
+	return &Vault{dir: dir}, nil
+}
+
+// Dir returns the vault's folder.
+func (v *Vault) Dir() string { return v.dir }
+
+// Path returns where the sequence of a package is, or would be, stored.
+func (v *Vault) Path(id string) string {
+	return filepath.Join(v.dir, id+extension)
+}
+
+// Save stores a design under the package id and returns its size in bytes.
+//
+// It is all or nothing: the bytes go to a temporary file first, and the file
+// only takes its final name once every byte is safely on disk. A download cut
+// half-way therefore never leaves half a sequence that looks like a whole one.
+func (v *Vault) Save(id string, design io.Reader) (int64, error) {
+	if !packageID.MatchString(id) {
+		return 0, fmt.Errorf("refusing to store under %q: not a package id", id)
+	}
+
+	// CreateTemp makes a new file with a unique name in the vault's folder
+	// (same disk, so the rename below is a single atomic step).
+	tmp, err := os.CreateTemp(v.dir, ".incoming-*")
+	if err != nil {
+		return 0, fmt.Errorf("create temp file: %w", err)
+	}
+	// If anything below fails, the temporary file is removed. After a
+	// successful rename it no longer exists under this name and Remove does
+	// nothing.
+	defer os.Remove(tmp.Name())
+
+	written, err := io.Copy(tmp, design)
+	if err != nil {
+		tmp.Close()
+		return 0, fmt.Errorf("write sequence: %w", err)
+	}
+	// Sync asks the system to put the bytes on the disk now, not later.
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return 0, fmt.Errorf("write sequence: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, fmt.Errorf("write sequence: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), v.Path(id)); err != nil {
+		return 0, fmt.Errorf("store sequence: %w", err)
+	}
+	return written, nil
+}
+
+// List returns the stored sequences, newest first.
+func (v *Vault) List() ([]Item, error) {
+	entries, err := os.ReadDir(v.dir)
+	if err != nil {
+		return nil, fmt.Errorf("list vault: %w", err)
+	}
+	var items []Item
+	for _, entry := range entries {
+		id, isSequence := strings.CutSuffix(entry.Name(), extension)
+		if entry.IsDir() || !isSequence || !packageID.MatchString(id) {
+			continue // a temp file, or something that is not ours
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue // removed between the listing and now
+		}
+		items = append(items, Item{PackageID: id, Size: info.Size(), StoredAt: info.ModTime()})
+	}
+	sort.Slice(items, func(a, b int) bool { return items[a].StoredAt.After(items[b].StoredAt) })
+	return items, nil
+}

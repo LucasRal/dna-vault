@@ -1,0 +1,253 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"dna-vault/lab/internal/platform"
+	"dna-vault/lab/internal/station"
+	"dna-vault/lab/internal/vault"
+)
+
+const (
+	password  = "operator-secret"
+	jobID     = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	packageID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
+
+// fakeDesk stands in for the station: a waiting list, and a record of the
+// decisions the page passed on.
+type fakeDesk struct {
+	waiting    []station.Waiting
+	approved   []string
+	rejected   map[string]string
+	approveErr error
+}
+
+func (f *fakeDesk) Waiting() []station.Waiting { return f.waiting }
+
+func (f *fakeDesk) Approve(_ context.Context, id string) error {
+	if f.approveErr != nil {
+		return f.approveErr
+	}
+	f.approved = append(f.approved, id)
+	return nil
+}
+
+func (f *fakeDesk) Reject(_ context.Context, id, reason string) error {
+	f.rejected[id] = reason
+	return nil
+}
+
+type fakeVault struct{ items []vault.Item }
+
+func (f fakeVault) List() ([]vault.Item, error) { return f.items, nil }
+
+func newPage() (http.Handler, *fakeDesk) {
+	desk := &fakeDesk{
+		rejected: map[string]string{},
+		waiting: []station.Waiting{{Job: platform.Job{
+			ID: jobID, Kind: "write", PackageID: packageID, StrandCount: 4454,
+			ClaimedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+		}}},
+	}
+	return New(desk, fakeVault{}, password), desk
+}
+
+// request sends one request; pass "" as the password to send no credentials.
+func request(h http.Handler, method, path, pass string, form url.Values) *httptest.ResponseRecorder {
+	var req *http.Request
+	if form != nil {
+		req = httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
+	if pass != "" {
+		req.SetBasicAuth("operator", pass)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestThePageNeedsTheOperatorPassword(t *testing.T) {
+	h, desk := newPage()
+
+	for name, pass := range map[string]string{"no password": "", "a wrong password": "guess"} {
+		for _, r := range []struct{ method, path string }{
+			{http.MethodGet, "/"},
+			{http.MethodPost, "/jobs/" + jobID + "/approve"},
+			{http.MethodPost, "/jobs/" + jobID + "/reject"},
+		} {
+			rec := request(h, r.method, r.path, pass, nil)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s, %s %s: status %d, want 401", name, r.method, r.path, rec.Code)
+			}
+			// This header is what makes a browser show its password box.
+			if !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Basic") {
+				t.Errorf("%s: no WWW-Authenticate header", name)
+			}
+			if strings.Contains(rec.Body.String(), packageID) {
+				t.Errorf("%s: the refused page shows a job", name)
+			}
+		}
+	}
+	if len(desk.approved) != 0 {
+		t.Errorf("a job was approved without the password")
+	}
+}
+
+func TestThePageListsWaitingJobsWithBothDecisions(t *testing.T) {
+	h, _ := newPage()
+
+	rec := request(h, http.MethodGet, "/", password, nil)
+
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("status %d, type %q; want 200 text/html", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	page := rec.Body.String()
+	for _, want := range []string{
+		packageID, "4454",
+		`action="/jobs/` + jobID + `/approve"`,
+		`action="/jobs/` + jobID + `/reject"`,
+		`name="reason"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+}
+
+func TestApprovePassesTheDecisionOnAndReturnsToThePage(t *testing.T) {
+	h, desk := newPage()
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{})
+
+	// 303 See Other: "done; now GET this page". A reload then repeats the
+	// GET, not the approval.
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Fatalf("status %d to %q, want 303 to /", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(desk.approved) != 1 || desk.approved[0] != jobID {
+		t.Errorf("approved = %v, want the job", desk.approved)
+	}
+}
+
+func TestRejectPassesTheOperatorsReasonOn(t *testing.T) {
+	h, desk := newPage()
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/reject", password, url.Values{"reason": {" The order looks wrong. "}})
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status %d, want 303: %s", rec.Code, rec.Body)
+	}
+	if got := desk.rejected[jobID]; got != "The order looks wrong." {
+		t.Errorf("reason = %q, want the operator's words, trimmed", got)
+	}
+}
+
+func TestRejectWithoutAReasonIsRefused(t *testing.T) {
+	h, desk := newPage()
+
+	for name, form := range map[string]url.Values{
+		"no reason":     {},
+		"blank":         {"reason": {"   "}},
+		"over 500 long": {"reason": {strings.Repeat("x", 501)}},
+	} {
+		rec := request(h, http.MethodPost, "/jobs/"+jobID+"/reject", password, form)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, rec.Code)
+		}
+	}
+	if len(desk.rejected) != 0 {
+		t.Errorf("a job was rejected without a valid reason")
+	}
+}
+
+func TestADecisionIsNeverTakenByAGetOrFromAnotherSite(t *testing.T) {
+	h, desk := newPage()
+
+	// A link or an image tag can only make a GET: it must not approve.
+	if rec := request(h, http.MethodGet, "/jobs/"+jobID+"/approve", password, nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET on approve: status %d, want 405", rec.Code)
+	}
+
+	// A form on another website, submitted by the operator's own browser
+	// (which would attach the password by itself). The browser labels such a
+	// request; the page refuses it.
+	req := httptest.NewRequest(http.MethodPost, "/jobs/"+jobID+"/approve", nil)
+	req.SetBasicAuth("operator", password)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a cross-site POST: status %d, want 403", rec.Code)
+	}
+
+	if len(desk.approved) != 0 {
+		t.Errorf("approved = %v, want nothing", desk.approved)
+	}
+}
+
+func TestTextFromOutsideIsEscaped(t *testing.T) {
+	h, desk := newPage()
+	// An error message comes from the platform, over the network. If the page
+	// pasted it in as it is, this one would run a script in the operator's
+	// browser.
+	desk.waiting[0].LastError = `<script>alert("owned")</script>`
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if strings.Contains(page, "<script>alert") {
+		t.Errorf("the page contains the script tag as HTML")
+	}
+	if !strings.Contains(page, "&lt;script&gt;alert(&#34;owned&#34;)&lt;/script&gt;") {
+		t.Errorf("the message is not shown as escaped text")
+	}
+}
+
+func TestAnApprovalThatFailsSaysSo(t *testing.T) {
+	h, desk := newPage()
+	desk.approveErr = errors.New("the platform did not answer")
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{})
+
+	// Not a redirect: the operator (and a script) must see it did not work.
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "the platform did not answer") {
+		t.Errorf("status %d, want 502 with the reason: %s", rec.Code, rec.Body)
+	}
+
+	desk.approveErr = station.ErrNotWaiting
+	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{}); rec.Code != http.StatusNotFound {
+		t.Errorf("an unknown job: status %d, want 404", rec.Code)
+	}
+	desk.approveErr = station.ErrBusy
+	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{}); rec.Code != http.StatusConflict {
+		t.Errorf("a busy job: status %d, want 409", rec.Code)
+	}
+}
+
+func TestThePageShowsWhatIsInTheVault(t *testing.T) {
+	desk := &fakeDesk{rejected: map[string]string{}}
+	h := New(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 548712}}}, password)
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if !strings.Contains(page, packageID) || !strings.Contains(page, "548712") {
+		t.Errorf("the vault's content is not listed")
+	}
+}
+
+func TestHealthNeedsNoPassword(t *testing.T) {
+	h, _ := newPage()
+	if rec := request(h, http.MethodGet, "/healthz", "", nil); rec.Code != http.StatusOK {
+		t.Errorf("status %d, want 200", rec.Code)
+	}
+}

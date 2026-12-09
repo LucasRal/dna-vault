@@ -1,0 +1,82 @@
+package vault
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+func open(t *testing.T) *Vault {
+	t.Helper()
+	v, err := Open(filepath.Join(t.TempDir(), "vault"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	return v
+}
+
+func TestSaveWritesExactlyWhatItIsGiven(t *testing.T) {
+	v := open(t)
+	const design = ">strand_000001\nACGT\n"
+
+	n, err := v.Save(id, strings.NewReader(design))
+	if err != nil || n != int64(len(design)) {
+		t.Fatalf("Save = %d, %v; want %d bytes", n, err, len(design))
+	}
+
+	got, err := os.ReadFile(filepath.Join(v.Dir(), id+".fasta"))
+	if err != nil || string(got) != design {
+		t.Errorf("file = %q, %v; want the design", got, err)
+	}
+	items, err := v.List()
+	if err != nil || len(items) != 1 || items[0].PackageID != id || items[0].Size != int64(len(design)) {
+		t.Errorf("List = %+v, %v; want the one sequence", items, err)
+	}
+}
+
+// brokenReader gives a few bytes, then fails: a download cut half-way.
+type brokenReader struct{ sent bool }
+
+func (r *brokenReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, ">strand_000001\nAC"), nil
+	}
+	return 0, errors.New("connection lost")
+}
+
+func TestAnInterruptedSaveLeavesNoFile(t *testing.T) {
+	v := open(t)
+
+	if _, err := v.Save(id, &brokenReader{}); err == nil {
+		t.Fatal("Save succeeded on a broken download")
+	}
+
+	// Neither a half-written sequence nor a leftover temp file.
+	entries, err := os.ReadDir(v.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("%d entries left in the vault after a failed save, want 0", len(entries))
+	}
+}
+
+func TestSaveRefusesAnythingThatIsNotAPackageID(t *testing.T) {
+	v := open(t)
+	// The id comes from the platform. The lab does not trust it with a file
+	// name: a made-up id must never write outside the vault.
+	for _, bad := range []string{"", "../escape", "../../etc/passwd", "a/b", id + "/..", "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB", id + ".fasta"} {
+		if _, err := v.Save(bad, strings.NewReader("ACGT")); err == nil {
+			t.Errorf("Save accepted the id %q", bad)
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Dir(v.Dir()))
+	if len(entries) != 1 { // only the vault folder itself
+		t.Errorf("something was written next to the vault: %d entries", len(entries))
+	}
+}
