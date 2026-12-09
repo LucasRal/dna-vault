@@ -35,6 +35,8 @@ type Package struct {
 	Status         string
 	FailureReason  *string
 	StrandCount    *int
+	UploadKey      *string // where the encrypted file is; nil once purged
+	DesignKey      *string // where the DNA design is; nil until encoded and once purged
 	PurgedAt       *time.Time
 	LatestRecovery *Recovery
 	CreatedAt      time.Time
@@ -106,7 +108,8 @@ func (s *Store) Ping(ctx context.Context) error {
 // NULLs when it has none.
 const packageColumns = `
 	p.id::text, p.owner, p.file_name, p.size_bytes, p.sha256, p.status,
-	p.failure_reason, p.strand_count, p.purged_at, p.created_at, p.updated_at,
+	p.failure_reason, p.strand_count, p.upload_key, p.design_key, p.purged_at,
+	p.created_at, p.updated_at,
 	r.id::text, r.status, r.error_rate, r.failure_reason, r.created_at, r.finished_at`
 
 const latestRecoveryJoin = `
@@ -250,7 +253,8 @@ func scanPackage(row scanner) (Package, error) {
 	// Scan needs the ADDRESS of each destination (&x) so it can write into it.
 	err := row.Scan(
 		&pkg.ID, &pkg.Owner, &pkg.FileName, &pkg.SizeBytes, &pkg.SHA256, &pkg.Status,
-		&pkg.FailureReason, &pkg.StrandCount, &pkg.PurgedAt, &pkg.CreatedAt, &pkg.UpdatedAt,
+		&pkg.FailureReason, &pkg.StrandCount, &pkg.UploadKey, &pkg.DesignKey, &pkg.PurgedAt,
+		&pkg.CreatedAt, &pkg.UpdatedAt,
 		&recoveryID, &recoveryStatus, &recoveryRate, &recoveryReason, &recoveryCreated, &recoveryFinished,
 	)
 	if err != nil {
