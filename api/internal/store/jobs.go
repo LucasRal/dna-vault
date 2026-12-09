@@ -27,6 +27,10 @@ type Job struct {
 	Kind      string
 	Attempts  int     // how many times it has been claimed, this time included
 	UploadKey *string // where the package's encrypted file is
+	DesignKey *string // where the package's design is
+	ReadsKey  *string // verify jobs: where the lab's read-back is
+	SHA256    string  // of the encrypted file, as recorded at upload
+	Verified  bool    // the read-back was already checked, on an earlier attempt
 }
 
 // ClaimJob takes the oldest queued job of the given kinds for one worker, or
@@ -53,11 +57,13 @@ func (s *Store) ClaimJob(ctx context.Context, worker string, kinds []string) (Jo
 		SET status = 'claimed', claimed_by = $1, claimed_at = now(), attempts = j.attempts + 1
 		FROM next, packages p
 		WHERE j.id = next.id AND p.id = j.package_id
-		RETURNING j.id::text, j.package_id::text, j.kind, j.attempts, p.upload_key`,
+		RETURNING j.id::text, j.package_id::text, j.kind, j.attempts, p.upload_key,
+		          p.design_key, j.reads_key, p.sha256, p.verified_at IS NOT NULL`,
 		worker, kinds)
 
 	var job Job
-	err := row.Scan(&job.ID, &job.PackageID, &job.Kind, &job.Attempts, &job.UploadKey)
+	err := row.Scan(&job.ID, &job.PackageID, &job.Kind, &job.Attempts, &job.UploadKey,
+		&job.DesignKey, &job.ReadsKey, &job.SHA256, &job.Verified)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNoJob
 	}
@@ -140,6 +146,120 @@ func (s *Store) FailEncode(ctx context.Context, f EncodeFailure) error {
 			"step": "encode", "reason": f.Reason, "stderr": f.Detail, "job_id": f.JobID,
 		})
 	})
+}
+
+// VerifyResult identifies a verify job in the worker's reports.
+type VerifyResult struct {
+	JobID     string
+	PackageID string
+	Worker    string
+}
+
+// MarkVerified records that the read-back decoded to the uploaded checksum.
+// Nothing else changes: the package stays `written` and keeps its files.
+//
+// This is written BEFORE the first delete. It is the durable note that makes
+// the purge safe to retry: see the verify job in the worker.
+func (s *Store) MarkVerified(ctx context.Context, r VerifyResult) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := holdsJob(ctx, tx, r.JobID, r.Worker); err != nil {
+			return err
+		}
+		// COALESCE keeps the first timestamp if this somehow runs twice.
+		_, err := tx.Exec(ctx, `
+			UPDATE packages SET verified_at = COALESCE(verified_at, now()), updated_at = now()
+			WHERE id = $1`, r.PackageID)
+		if err != nil {
+			return fmt.Errorf("mark verified: %w", err)
+		}
+		return audit(ctx, tx, actorWorker, r.PackageID, "package.verified", map[string]any{"job_id": r.JobID})
+	})
+}
+
+// CompleteVerify records the purge, in one transaction: the job is done, every
+// pointer to a deleted object is cleared, purged_at is set, and the package
+// moves to vaulted.
+//
+// The worker calls it only after the object store confirmed each delete. The
+// database then enforces rule 3 on its side: the `packages_purged_when_vaulted`
+// constraint refuses a vaulted package that still points at a file.
+func (s *Store) CompleteVerify(ctx context.Context, r VerifyResult) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := finishJob(ctx, tx, r.JobID, r.Worker, "done", nil); err != nil {
+			return err
+		}
+
+		// A purge without a recorded check must never be accepted.
+		var verified bool
+		err := tx.QueryRow(ctx, `SELECT verified_at IS NOT NULL FROM packages WHERE id = $1 FOR UPDATE`, r.PackageID).Scan(&verified)
+		if err != nil {
+			return fmt.Errorf("read package: %w", err)
+		}
+		if !verified {
+			return fmt.Errorf("package %s was not verified: refusing to record a purge", r.PackageID)
+		}
+
+		_, err = tx.Exec(ctx, `
+			UPDATE packages SET upload_key = NULL, design_key = NULL, purged_at = now()
+			WHERE id = $1`, r.PackageID)
+		if err != nil {
+			return fmt.Errorf("clear package keys: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET reads_key = NULL WHERE package_id = $1`, r.PackageID); err != nil {
+			return fmt.Errorf("clear reads keys: %w", err)
+		}
+		if err := audit(ctx, tx, actorWorker, r.PackageID, "package.purged", map[string]any{
+			"job_id": r.JobID, "deleted": []string{"upload", "design", "reads"},
+		}); err != nil {
+			return err
+		}
+
+		if err := movePackage(ctx, tx, r.PackageID, status.Vaulted, nil); err != nil {
+			return err
+		}
+		return audit(ctx, tx, actorWorker, r.PackageID, "package.vaulted", map[string]any{})
+	})
+}
+
+// VerifyFailure is what a worker reports when the read-back did not check out.
+type VerifyFailure struct {
+	JobID     string
+	PackageID string
+	Worker    string
+	Reason    string // for the customer: short, no internals
+	Detail    string // for us: the two checksums, or the codec's stderr
+}
+
+// FailVerify records a failed verification: the job and the package fail.
+// No key is cleared, because nothing was deleted: every file stays where it
+// is for whoever looks into it.
+func (s *Store) FailVerify(ctx context.Context, f VerifyFailure) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := finishJob(ctx, tx, f.JobID, f.Worker, "failed", &f.Detail); err != nil {
+			return err
+		}
+		if err := movePackage(ctx, tx, f.PackageID, status.Failed, &f.Reason); err != nil {
+			return err
+		}
+		return audit(ctx, tx, actorWorker, f.PackageID, "package.failed", map[string]any{
+			"step": "verify", "reason": f.Reason, "detail": f.Detail, "job_id": f.JobID,
+		})
+	})
+}
+
+// holdsJob checks that a job is still claimed by this worker, and locks it.
+func holdsJob(ctx context.Context, tx pgx.Tx, jobID, worker string) error {
+	var one int
+	err := tx.QueryRow(ctx, `
+		SELECT 1 FROM jobs WHERE id = $1 AND status = 'claimed' AND claimed_by = $2
+		FOR UPDATE`, jobID, worker).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrJobLost
+	}
+	if err != nil {
+		return fmt.Errorf("check job: %w", err)
+	}
+	return nil
 }
 
 // RequeueStaleJobs looks for jobs of the given kinds that were claimed longer

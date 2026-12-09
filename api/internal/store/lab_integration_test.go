@@ -113,6 +113,9 @@ func TestCompletingTheWriteJobMovesThePackageToWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := st.SetLabJobReads(ctx, job.ID, "reads/"+job.ID+".fasta"); err != nil {
+		t.Fatalf("SetLabJobReads failed: %v", err)
+	}
 	if err := st.CompleteLabJob(ctx, job.ID); err != nil {
 		t.Fatalf("CompleteLabJob failed: %v", err)
 	}
@@ -185,5 +188,83 @@ func TestRejectingFailsTheJobAndThePackageWithTheReason(t *testing.T) {
 	}
 	if n := count(t, st, "audit_events", "package_id = $1 AND actor = 'lab' AND action = 'package.failed' AND detail->>'step' = 'write'", id); n != 1 {
 		t.Errorf("%d package.failed audit events from the lab, want 1", n)
+	}
+}
+
+func TestReadsAreRecordedOnlyForAJobTheLabHolds(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	id := awaitingWrite(t, st)
+	writeJob := textOf(t, st, "SELECT id::text FROM jobs WHERE package_id = $1 AND kind = 'write'", id)
+
+	// Before the claim: refused, both the check and the recording.
+	var statusErr *JobStatusError
+	if err := st.CheckLabJobClaimed(ctx, writeJob); !errors.As(err, &statusErr) {
+		t.Errorf("CheckLabJobClaimed before the claim: err = %v, want a JobStatusError", err)
+	}
+	if err := st.SetLabJobReads(ctx, writeJob, "reads/x"); !errors.As(err, &statusErr) {
+		t.Errorf("SetLabJobReads before the claim: err = %v, want a JobStatusError", err)
+	}
+
+	if _, err := st.ClaimLabJob(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckLabJobClaimed(ctx, writeJob); err != nil {
+		t.Errorf("CheckLabJobClaimed after the claim: %v", err)
+	}
+	// Sending twice replaces: one key, and the package has not moved.
+	for range 2 {
+		if err := st.SetLabJobReads(ctx, writeJob, "reads/"+writeJob+".fasta"); err != nil {
+			t.Fatalf("SetLabJobReads failed: %v", err)
+		}
+	}
+	if key := textOf(t, st, "SELECT reads_key FROM jobs WHERE id = $1", writeJob); key != "reads/"+writeJob+".fasta" {
+		t.Errorf("reads_key = %q", key)
+	}
+	if got := packageStatus(t, st, id); got != "awaiting_write" {
+		t.Errorf("package status = %s, want awaiting_write", got)
+	}
+	if n := count(t, st, "audit_events", "package_id = $1 AND actor = 'lab' AND action = 'reads.received'", id); n != 2 {
+		t.Errorf("%d reads.received audit events, want 2", n)
+	}
+}
+
+func TestCompleteWithoutTheReadsIsRefused(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	id := awaitingWrite(t, st)
+	job, err := st.ClaimLabJob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// "Done" with nothing to check it against is not accepted.
+	if err := st.CompleteLabJob(ctx, job.ID); !errors.Is(err, ErrReadsMissing) {
+		t.Fatalf("err = %v, want ErrReadsMissing", err)
+	}
+	if got := packageStatus(t, st, id); got != "awaiting_write" {
+		t.Errorf("package status = %s, want awaiting_write", got)
+	}
+	if n := count(t, st, "jobs", "package_id = $1 AND kind = 'verify'", id); n != 0 {
+		t.Errorf("a verify job was queued without reads")
+	}
+}
+
+func TestCompleteQueuesTheVerification(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	id := written(t, st)
+
+	// One verify job, carrying where the read is.
+	if n := count(t, st, "jobs", "package_id = $1 AND kind = 'verify' AND status = 'queued' AND reads_key LIKE 'reads/%'", id); n != 1 {
+		t.Errorf("%d queued verify jobs with the reads key, want 1", n)
+	}
+	// Reporting done again does not queue a second one.
+	writeJob := textOf(t, st, "SELECT id::text FROM jobs WHERE package_id = $1 AND kind = 'write'", id)
+	if err := st.CompleteLabJob(ctx, writeJob); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st, "jobs", "package_id = $1 AND kind = 'verify'", id); n != 1 {
+		t.Errorf("%d verify jobs after a repeated report, want 1", n)
 	}
 }

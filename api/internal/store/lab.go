@@ -75,9 +75,14 @@ func (s *Store) ClaimLabJob(ctx context.Context) (LabJob, error) {
 	return job, err
 }
 
+// ErrReadsMissing means the lab reported a write job done without sending
+// what it read back from the vault first.
+var ErrReadsMissing = errors.New("the reads were not sent")
+
 // labJob is a lab job as locked inside a transaction.
 type labJob struct {
 	kind, status, packageID string
+	readsKey                *string
 }
 
 // lockLabJob reads a job and locks its row until the transaction ends.
@@ -87,10 +92,10 @@ type labJob struct {
 func lockLabJob(ctx context.Context, tx pgx.Tx, jobID string) (labJob, error) {
 	var job labJob
 	err := tx.QueryRow(ctx, `
-		SELECT kind, status, package_id::text FROM jobs
+		SELECT kind, status, package_id::text, reads_key FROM jobs
 		WHERE id = $1 AND kind = ANY($2)
 		FOR UPDATE`, jobID, labKinds,
-	).Scan(&job.kind, &job.status, &job.packageID)
+	).Scan(&job.kind, &job.status, &job.packageID, &job.readsKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return labJob{}, ErrNotFound
 	}
@@ -127,15 +132,48 @@ func (s *Store) LabJobDesignKey(ctx context.Context, jobID string) (string, erro
 	return key, err
 }
 
+// CheckLabJobClaimed says whether the lab holds this job, without changing
+// anything. The reads endpoint asks before accepting a body.
+func (s *Store) CheckLabJobClaimed(ctx context.Context, jobID string) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		job, err := lockLabJob(ctx, tx, jobID)
+		if err != nil {
+			return err
+		}
+		if job.status != "claimed" {
+			return &JobStatusError{Status: job.status}
+		}
+		return nil
+	})
+}
+
+// SetLabJobReads records where the lab's read-back was stored. Sending again
+// replaces the previous one, as long as the job is still claimed.
+func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		job, err := lockLabJob(ctx, tx, jobID)
+		if err != nil {
+			return err
+		}
+		if job.status != "claimed" {
+			return &JobStatusError{Status: job.status}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET reads_key = $2 WHERE id = $1`, jobID, key); err != nil {
+			return fmt.Errorf("record reads: %w", err)
+		}
+		return audit(ctx, tx, actorLab, job.packageID, "reads.received", map[string]any{"job_id": jobID})
+	})
+}
+
 // CompleteLabJob records that the lab did a write job, in one transaction:
-// the job is done, the package moves to written, and the audit trail says so.
+// the job is done, the package moves to written, a verify job is queued for
+// the worker, and the audit trail says so.
 //
-// The platform cannot see the operator. It trusts the lab's report, and the
-// lab's own code is what refuses to write without approval (rule 4).
-//
-// Not here yet: the contract also asks for the lab's first read-back before
-// this call, and queues a verification after it. Both arrive with the
-// read-back lesson.
+// The platform cannot see the operator. It trusts the lab's report that a
+// person approved (rule 4 is enforced in the lab's code). What it does NOT
+// take on trust is that the write worked: the lab must have sent what it read
+// back from the vault, and the verify job checks that read before the
+// platform deletes anything.
 func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		job, err := lockLabJob(ctx, tx, jobID)
@@ -152,11 +190,23 @@ func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 			return &JobStatusError{Status: job.status}
 		}
 
+		if job.readsKey == nil {
+			return ErrReadsMissing
+		}
+
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', finished_at = now() WHERE id = $1`, jobID); err != nil {
 			return fmt.Errorf("finish lab job: %w", err)
 		}
 		if err := movePackage(ctx, tx, job.packageID, status.Written, nil); err != nil {
 			return err
+		}
+		// The verify job carries the pointer to the read, so the worker
+		// finds everything it needs on the job it claims.
+		_, err = tx.Exec(ctx, `
+			INSERT INTO jobs (package_id, kind, reads_key) VALUES ($1, 'verify', $2)`,
+			job.packageID, *job.readsKey)
+		if err != nil {
+			return fmt.Errorf("queue verify job: %w", err)
 		}
 		return audit(ctx, tx, actorLab, job.packageID, "package.written", map[string]any{"job_id": jobID})
 	})
