@@ -26,6 +26,12 @@ type PackageStore interface {
 	CreatePackage(ctx context.Context, p store.NewPackage) (store.Package, error)
 	ListPackages(ctx context.Context, owner string) ([]store.Package, error)
 	GetPackage(ctx context.Context, owner, id string) (store.Package, error)
+
+	// The lab's side (lab.go).
+	ClaimLabJob(ctx context.Context) (store.LabJob, error)
+	LabJobDesignKey(ctx context.Context, jobID string) (string, error)
+	CompleteLabJob(ctx context.Context, jobID string) error
+	FailLabJob(ctx context.Context, jobID, reason string) error
 }
 
 // ObjectStore is what the handlers need from the object store.
@@ -40,6 +46,7 @@ type Deps struct {
 	Store          PackageStore
 	Objects        ObjectStore
 	CustomerToken  string
+	LabToken       string
 	MaxUploadBytes int64
 }
 
@@ -90,6 +97,15 @@ func NewRouter(deps Deps) *gin.Engine {
 	packages.GET("", h.list)
 	packages.GET("/:id", h.get)
 	packages.GET("/:id/design-preview", h.designPreview)
+
+	// The lab's door: another prefix, another token. Every route here is
+	// something the LAB asks for. There is no code anywhere in this module
+	// that opens a connection towards the lab.
+	lab := r.Group("/lab/jobs", requireToken(deps.LabToken))
+	lab.POST("/claim", h.labClaim)
+	lab.GET("/:id/design", h.labDesign)
+	lab.POST("/:id/complete", h.labComplete)
+	lab.POST("/:id/fail", h.labFail)
 
 	return r
 }

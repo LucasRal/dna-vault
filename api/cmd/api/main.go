@@ -74,6 +74,7 @@ func run() error {
 			Store:          st,
 			Objects:        objects,
 			CustomerToken:  cfg.CustomerToken,
+			LabToken:       cfg.LabToken,
 			MaxUploadBytes: cfg.MaxUploadBytes,
 		}),
 		// A client that opens a connection and sends nothing is dropped.

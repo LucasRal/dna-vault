@@ -1,0 +1,212 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"dna-vault/api/internal/store"
+)
+
+const (
+	testLabToken = "test-lab-token"
+	labJobID     = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	labPackageID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
+
+// queueWriteJob puts one queued write job, and the design it is about, into
+// the fakes.
+func queueWriteJob(st *fakeStore, objects *fakeObjects) {
+	st.labQueue = append(st.labQueue, store.LabJob{
+		ID: labJobID, Kind: "write", PackageID: labPackageID, StrandCount: 10,
+		CreatedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+	})
+	st.designKeys = map[string]string{labJobID: "designs/" + labPackageID + ".fasta"}
+	objects.objects["designs/"+labPackageID+".fasta"] = tenStrands()
+}
+
+// call sends a request with a bearer token and an optional body.
+func call(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestTheWrongTokenCannotClaim(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+
+	cases := []struct{ name, token string }{
+		{"no token", ""},
+		{"a made-up token", "not-the-token"},
+		// The customer's token is a valid token, but not for the lab's door.
+		{"the customer token", testToken},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := call(h, http.MethodPost, "/lab/jobs/claim", tc.token, "")
+			if rec.Code != http.StatusUnauthorized || errorCode(t, rec) != "unauthorized" {
+				t.Errorf("status = %d, want 401 unauthorized: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+	if len(st.labQueue) != 1 || len(st.claimed) != 0 {
+		t.Errorf("a refused caller still took the job")
+	}
+
+	// And the other way round: the lab's token opens nothing on /packages.
+	if rec := get(h, "/packages", testLabToken); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the lab token listed packages: status %d", rec.Code)
+	}
+}
+
+func TestEveryLabEndpointNeedsTheLabToken(t *testing.T) {
+	h, _, _ := testServer()
+	for _, e := range []struct{ method, path string }{
+		{http.MethodPost, "/lab/jobs/claim"},
+		{http.MethodGet, "/lab/jobs/" + labJobID + "/design"},
+		{http.MethodPost, "/lab/jobs/" + labJobID + "/complete"},
+		{http.MethodPost, "/lab/jobs/" + labJobID + "/fail"},
+	} {
+		if rec := call(h, e.method, e.path, testToken, `{"reason":"x"}`); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s with the customer token: status %d, want 401", e.method, e.path, rec.Code)
+		}
+	}
+}
+
+func TestClaimReturnsTheJobAndThen204(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+
+	rec := call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	var job map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatalf("the body is not JSON: %v", err)
+	}
+	if job["id"] != labJobID || job["kind"] != "write" || job["package_id"] != labPackageID ||
+		job["strand_count"] != float64(10) || job["created_at"] == nil || job["claimed_at"] == nil {
+		t.Errorf("unexpected job: %v", job)
+	}
+	// The lab learns what to write, never whose file it is.
+	for _, secret := range []string{"owner", "file_name", "sha256", "design_key", "upload_key"} {
+		if _, present := job[secret]; present {
+			t.Errorf("the job tells the lab %q", secret)
+		}
+	}
+
+	// Nothing else is waiting: 204 with an empty body.
+	rec = call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Errorf("second claim: status %d with body %q, want an empty 204", rec.Code, rec.Body)
+	}
+}
+
+func TestDesignReturnsTheWholeDesignOfAClaimedJob(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	rec := call(h, http.MethodGet, "/lab/jobs/"+labJobID+"/design", testLabToken, "")
+
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("status = %d, type %q; want 200 text/plain", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Body.String() != string(tenStrands()) {
+		t.Errorf("the body is not the stored design, byte for byte")
+	}
+}
+
+func TestLabEndpointsAnswerTheStoresRefusals(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects) // queued, NOT claimed
+
+	// A job that is not claimed: 409 on all three.
+	for _, e := range []struct{ method, path, body string }{
+		{http.MethodGet, "/design", ""},
+		{http.MethodPost, "/complete", ""},
+		{http.MethodPost, "/fail", `{"reason":"no"}`},
+	} {
+		rec := call(h, e.method, "/lab/jobs/"+labJobID+e.path, testLabToken, e.body)
+		if rec.Code != http.StatusConflict || errorCode(t, rec) != "invalid_status" {
+			t.Errorf("%s on a queued job: status %d, want 409 invalid_status", e.path, rec.Code)
+		}
+	}
+	// A job that does not exist, and an id that is not even a UUID: 404.
+	for _, id := range []string{"cccccccc-cccc-4ccc-8ccc-cccccccccccc", "not-a-uuid"} {
+		rec := call(h, http.MethodPost, "/lab/jobs/"+id+"/complete", testLabToken, "")
+		if rec.Code != http.StatusNotFound || errorCode(t, rec) != "not_found" {
+			t.Errorf("complete on %s: status %d, want 404 not_found", id, rec.Code)
+		}
+	}
+}
+
+func TestCompleteReportsTheJobDone(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	rec := call(h, http.MethodPost, "/lab/jobs/"+labJobID+"/complete", testLabToken, "")
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204: %s", rec.Code, rec.Body)
+	}
+	if len(st.completed) != 1 || st.completed[0] != labJobID {
+		t.Errorf("completed = %v, want the job", st.completed)
+	}
+}
+
+func TestFailPassesTheOperatorsReason(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	rec := call(h, http.MethodPost, "/lab/jobs/"+labJobID+"/fail", testLabToken, `{"reason":"  The order looks wrong.  "}`)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204: %s", rec.Code, rec.Body)
+	}
+	if got := st.failedReasons[labJobID]; got != "The order looks wrong." {
+		t.Errorf("reason = %q, want the operator's words, trimmed", got)
+	}
+}
+
+func TestFailNeedsAReason(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	for name, body := range map[string]string{
+		"no body":       "",
+		"not JSON":      "because",
+		"no reason":     `{}`,
+		"blank reason":  `{"reason":"   "}`,
+		"over 500 long": `{"reason":"` + strings.Repeat("x", 501) + `"}`,
+	} {
+		rec := call(h, http.MethodPost, "/lab/jobs/"+labJobID+"/fail", testLabToken, body)
+		if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "bad_request" {
+			t.Errorf("%s: status %d, want 400 bad_request", name, rec.Code)
+		}
+	}
+	if len(st.failedReasons) != 0 {
+		t.Errorf("a failure was recorded without a valid reason")
+	}
+}

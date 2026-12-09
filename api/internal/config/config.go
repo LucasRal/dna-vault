@@ -24,6 +24,7 @@ type Config struct {
 	S3AccessKey    string
 	S3SecretKey    string
 	CustomerToken  string // the bearer token of the demo customer
+	LabToken       string // the bearer token the lab presents on /lab endpoints
 	MaxUploadBytes int64  // uploads larger than this are refused
 }
 
@@ -46,6 +47,11 @@ func Load(getenv func(string) string) (Config, error) {
 		S3AccessKey:   getenv("S3_ACCESS_KEY"),
 		S3SecretKey:   getenv("S3_SECRET_KEY"),
 		CustomerToken: getenv("CUSTOMER_TOKEN"),
+		// The one thing the platform holds about the lab: a secret to CHECK
+		// on requests the lab makes. There is deliberately no address of the
+		// lab here or anywhere else in this module (rule 2): the platform
+		// cannot call what it cannot find. See rule2_test.go.
+		LabToken: getenv("LAB_TOKEN"),
 	}
 
 	// Collect every missing setting, so one run reports them all.
@@ -56,6 +62,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"S3_ACCESS_KEY", cfg.S3AccessKey},
 		{"S3_SECRET_KEY", cfg.S3SecretKey},
 		{"CUSTOMER_TOKEN", cfg.CustomerToken},
+		{"LAB_TOKEN", cfg.LabToken},
 	}
 	var missing []string
 	for _, setting := range required {
@@ -67,6 +74,11 @@ func Load(getenv func(string) string) (Config, error) {
 		// errors.New makes an error from a message. The names are listed,
 		// never the values: a secret must not end up in a log.
 		return Config{}, errors.New("missing environment variables: " + strings.Join(missing, ", "))
+	}
+	// Two doors, two keys. With one shared secret, a customer could claim
+	// lab jobs and the lab could list customers' packages.
+	if cfg.LabToken == cfg.CustomerToken {
+		return Config{}, errors.New("LAB_TOKEN must be different from CUSTOMER_TOKEN")
 	}
 
 	megabytes, err := strconv.ParseInt(valueOr(getenv("MAX_UPLOAD_MB"), "5"), 10, 64)

@@ -63,6 +63,66 @@ type fakeStore struct {
 	packages  []store.Package
 	created   []store.NewPackage
 	createErr error
+
+	// The lab's side: jobs waiting, jobs the lab holds, and what it reported.
+	labQueue      []store.LabJob
+	claimed       map[string]store.LabJob
+	designKeys    map[string]string
+	completed     []string
+	failedReasons map[string]string
+}
+
+func (f *fakeStore) ClaimLabJob(context.Context) (store.LabJob, error) {
+	if len(f.labQueue) == 0 {
+		return store.LabJob{}, store.ErrNoJob
+	}
+	job := f.labQueue[0]
+	f.labQueue = f.labQueue[1:]
+	job.ClaimedAt = time.Date(2026, 12, 13, 12, 5, 0, 0, time.UTC)
+	if f.claimed == nil {
+		f.claimed = map[string]store.LabJob{}
+	}
+	f.claimed[job.ID] = job
+	return job, nil
+}
+
+// heldByLab answers like the real store: unknown job, or known but not claimed.
+func (f *fakeStore) heldByLab(jobID string) error {
+	if _, held := f.claimed[jobID]; held {
+		return nil
+	}
+	for _, queued := range f.labQueue {
+		if queued.ID == jobID {
+			return &store.JobStatusError{Status: "queued"}
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (f *fakeStore) LabJobDesignKey(_ context.Context, jobID string) (string, error) {
+	if err := f.heldByLab(jobID); err != nil {
+		return "", err
+	}
+	return f.designKeys[jobID], nil
+}
+
+func (f *fakeStore) CompleteLabJob(_ context.Context, jobID string) error {
+	if err := f.heldByLab(jobID); err != nil {
+		return err
+	}
+	f.completed = append(f.completed, jobID)
+	return nil
+}
+
+func (f *fakeStore) FailLabJob(_ context.Context, jobID, reason string) error {
+	if err := f.heldByLab(jobID); err != nil {
+		return err
+	}
+	if f.failedReasons == nil {
+		f.failedReasons = map[string]string{}
+	}
+	f.failedReasons[jobID] = reason
+	return nil
 }
 
 func (f *fakeStore) Ping(context.Context) error { return nil }
@@ -105,7 +165,7 @@ func testServer() (http.Handler, *fakeStore, *fakeObjects) {
 	st, objects := &fakeStore{}, newFakeObjects()
 	router := NewRouter(Deps{
 		Store: st, Objects: objects,
-		CustomerToken: testToken, MaxUploadBytes: 1024,
+		CustomerToken: testToken, LabToken: testLabToken, MaxUploadBytes: 1024,
 	})
 	return router, st, objects
 }

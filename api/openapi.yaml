@@ -354,6 +354,9 @@ paths:
         Requires the reads to have been sent first. A completed write job moves
         the package to `written` and queues its verification. A completed read
         job queues the decode.
+
+        Reporting a job done a second time is accepted and changes nothing, so
+        the lab can safely repeat a call whose answer it did not receive.
       security:
         - labToken: []
       requestBody:
@@ -387,6 +390,9 @@ paths:
         For a write job, the package moves to `failed` with the given reason.
         For a read job, the recovery request is marked `failed` with the given
         reason and the package returns to `vaulted`.
+
+        Reporting the same failure a second time is accepted and changes
+        nothing.
       security:
         - labToken: []
       requestBody:

@@ -15,6 +15,7 @@ func fullEnv() map[string]string {
 		"S3_ACCESS_KEY":  "key",
 		"S3_SECRET_KEY":  "secret",
 		"CUSTOMER_TOKEN": "token",
+		"LAB_TOKEN":      "lab-token",
 	}
 }
 
@@ -90,6 +91,7 @@ func TestLoadRefusesABadUploadLimit(t *testing.T) {
 func workerEnv() map[string]string {
 	env := fullEnv()
 	delete(env, "CUSTOMER_TOKEN") // the worker serves no HTTP, so needs no token
+	delete(env, "LAB_TOKEN")
 	return env
 }
 
@@ -142,5 +144,26 @@ func TestLoadWorkerRefusesBadSettings(t *testing.T) {
 	delete(env, "S3_BUCKET")
 	if _, err := LoadWorker(lookup(env)); err == nil || !strings.Contains(err.Error(), "S3_BUCKET") {
 		t.Errorf("missing S3_BUCKET: err = %v", err)
+	}
+}
+
+func TestLoadNeedsALabTokenOfItsOwn(t *testing.T) {
+	cfg, err := Load(lookup(fullEnv()))
+	if err != nil || cfg.LabToken != "lab-token" {
+		t.Fatalf("LabToken = %q, err = %v; want lab-token", cfg.LabToken, err)
+	}
+
+	env := fullEnv()
+	delete(env, "LAB_TOKEN")
+	if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "LAB_TOKEN") {
+		t.Errorf("missing LAB_TOKEN: err = %v, want an error naming it", err)
+	}
+
+	// One shared secret would give the customer the lab's door, and the lab
+	// the customer's. The two must differ.
+	env = fullEnv()
+	env["LAB_TOKEN"] = env["CUSTOMER_TOKEN"]
+	if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "LAB_TOKEN") {
+		t.Errorf("LAB_TOKEN equal to CUSTOMER_TOKEN: err = %v, want a refusal", err)
 	}
 }
