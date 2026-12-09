@@ -6,5 +6,3 @@ rules:
   info-license: off
   # The only server for now is the local one.
   no-server-example.com: off
-  # The health check has no client error to document.
-  operation-4xx-response: off
