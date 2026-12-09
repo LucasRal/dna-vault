@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds every setting the API needs.
@@ -74,6 +75,77 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("MAX_UPLOAD_MB must be a whole number above 0, got %q", getenv("MAX_UPLOAD_MB"))
 	}
 	cfg.MaxUploadBytes = megabytes * 1024 * 1024
+
+	return cfg, nil
+}
+
+// WorkerConfig holds every setting the codec worker needs. It shares the
+// database and object store settings with the API and adds its own.
+type WorkerConfig struct {
+	DatabaseURL  string
+	S3Endpoint   string
+	S3Region     string
+	S3Bucket     string
+	S3AccessKey  string
+	S3SecretKey  string
+	CodecPath    string        // the codec program; "codec" finds it on the PATH
+	CodecTimeout time.Duration // the longest one codec run may take
+	PollInterval time.Duration // how often to look for work
+	StaleAfter   time.Duration // a claim older than this is abandoned
+	MaxAttempts  int           // a job abandoned this many times fails
+	WorkerName   string        // written on claimed jobs
+}
+
+// LoadWorker builds a WorkerConfig the same way Load does for the API.
+// Durations are written like "1s", "5m" or "2m30s".
+func LoadWorker(getenv func(string) string) (WorkerConfig, error) {
+	cfg := WorkerConfig{
+		DatabaseURL: getenv("DATABASE_URL"),
+		S3Endpoint:  getenv("S3_ENDPOINT"),
+		S3Region:    valueOr(getenv("S3_REGION"), "us-east-1"),
+		S3Bucket:    getenv("S3_BUCKET"),
+		S3AccessKey: getenv("S3_ACCESS_KEY"),
+		S3SecretKey: getenv("S3_SECRET_KEY"),
+		CodecPath:   valueOr(getenv("CODEC_PATH"), "codec"),
+		MaxAttempts: 3,
+		WorkerName:  valueOr(getenv("WORKER_NAME"), "worker"),
+	}
+
+	required := []struct{ name, value string }{
+		{"DATABASE_URL", cfg.DatabaseURL},
+		{"S3_ENDPOINT", cfg.S3Endpoint},
+		{"S3_BUCKET", cfg.S3Bucket},
+		{"S3_ACCESS_KEY", cfg.S3AccessKey},
+		{"S3_SECRET_KEY", cfg.S3SecretKey},
+	}
+	var missing []string
+	for _, setting := range required {
+		if setting.value == "" {
+			missing = append(missing, setting.name)
+		}
+	}
+	if len(missing) > 0 {
+		return WorkerConfig{}, errors.New("missing environment variables: " + strings.Join(missing, ", "))
+	}
+
+	// GO: a slice of structs, each holding a POINTER to the field to fill.
+	// The loop then writes through the pointer, so three near-identical
+	// blocks become one.
+	durations := []struct {
+		name, fallback string
+		target         *time.Duration
+	}{
+		{"CODEC_TIMEOUT", "2m", &cfg.CodecTimeout},
+		{"POLL_INTERVAL", "1s", &cfg.PollInterval},
+		{"STALE_AFTER", "5m", &cfg.StaleAfter},
+	}
+	for _, d := range durations {
+		value, err := time.ParseDuration(valueOr(getenv(d.name), d.fallback))
+		if err != nil || value <= 0 {
+			return WorkerConfig{}, fmt.Errorf("%s must be a duration above 0 such as 30s or 5m, got %q", d.name, getenv(d.name))
+		}
+		*d.target = value
+	}
 
 	return cfg, nil
 }

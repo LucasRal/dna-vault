@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // fullEnv is a complete, valid environment, as a map.
@@ -83,5 +84,63 @@ func TestLoadRefusesABadUploadLimit(t *testing.T) {
 		if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "MAX_UPLOAD_MB") {
 			t.Errorf("MAX_UPLOAD_MB=%q: err = %v, want an error naming MAX_UPLOAD_MB", value, err)
 		}
+	}
+}
+
+func workerEnv() map[string]string {
+	env := fullEnv()
+	delete(env, "CUSTOMER_TOKEN") // the worker serves no HTTP, so needs no token
+	return env
+}
+
+func TestLoadWorkerAppliesDefaults(t *testing.T) {
+	cfg, err := LoadWorker(lookup(workerEnv()))
+	if err != nil {
+		t.Fatalf("LoadWorker failed: %v", err)
+	}
+
+	if cfg.PollInterval != time.Second || cfg.StaleAfter != 5*time.Minute || cfg.CodecTimeout != 2*time.Minute {
+		t.Errorf("defaults: poll %v, stale %v, codec timeout %v; want 1s, 5m, 2m", cfg.PollInterval, cfg.StaleAfter, cfg.CodecTimeout)
+	}
+	if cfg.MaxAttempts != 3 || cfg.CodecPath != "codec" || cfg.WorkerName == "" {
+		t.Errorf("defaults: attempts %d, codec %q, name %q", cfg.MaxAttempts, cfg.CodecPath, cfg.WorkerName)
+	}
+	if cfg.DatabaseURL == "" || cfg.S3Bucket != "packages" {
+		t.Errorf("shared settings were not read: %+v", cfg)
+	}
+}
+
+func TestLoadWorkerReadsDurations(t *testing.T) {
+	env := workerEnv()
+	env["STALE_AFTER"] = "90s"
+	env["POLL_INTERVAL"] = "250ms"
+
+	cfg, err := LoadWorker(lookup(env))
+	if err != nil {
+		t.Fatalf("LoadWorker failed: %v", err)
+	}
+	if cfg.StaleAfter != 90*time.Second || cfg.PollInterval != 250*time.Millisecond {
+		t.Errorf("stale %v, poll %v; want 1m30s, 250ms", cfg.StaleAfter, cfg.PollInterval)
+	}
+}
+
+func TestLoadWorkerRefusesBadSettings(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"STALE_AFTER", "five minutes"},
+		{"STALE_AFTER", "0s"},
+		{"POLL_INTERVAL", "-1s"},
+		{"CODEC_TIMEOUT", "10"}, // a number with no unit
+	} {
+		env := workerEnv()
+		env[tc.name] = tc.value
+		if _, err := LoadWorker(lookup(env)); err == nil || !strings.Contains(err.Error(), tc.name) {
+			t.Errorf("%s=%q: err = %v, want an error naming %s", tc.name, tc.value, err, tc.name)
+		}
+	}
+
+	env := workerEnv()
+	delete(env, "S3_BUCKET")
+	if _, err := LoadWorker(lookup(env)); err == nil || !strings.Contains(err.Error(), "S3_BUCKET") {
+		t.Errorf("missing S3_BUCKET: err = %v", err)
 	}
 }
