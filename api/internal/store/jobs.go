@@ -109,10 +109,10 @@ func (s *Store) CompleteEncode(ctx context.Context, r EncodeResult) error {
 		}
 
 		detail := map[string]any{"strand_count": r.StrandCount, "job_id": r.JobID}
-		if err := audit(ctx, tx, r.PackageID, "package.encoded", detail); err != nil {
+		if err := audit(ctx, tx, actorWorker, r.PackageID, "package.encoded", detail); err != nil {
 			return err
 		}
-		return audit(ctx, tx, r.PackageID, "package.awaiting_write", map[string]any{})
+		return audit(ctx, tx, actorWorker, r.PackageID, "package.awaiting_write", map[string]any{})
 	})
 }
 
@@ -136,7 +136,7 @@ func (s *Store) FailEncode(ctx context.Context, f EncodeFailure) error {
 		if err := movePackage(ctx, tx, f.PackageID, status.Failed, &f.Reason); err != nil {
 			return err
 		}
-		return audit(ctx, tx, f.PackageID, "package.failed", map[string]any{
+		return audit(ctx, tx, actorWorker, f.PackageID, "package.failed", map[string]any{
 			"step": "encode", "reason": f.Reason, "stderr": f.Detail, "job_id": f.JobID,
 		})
 	})
@@ -193,7 +193,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 				if err != nil {
 					return fmt.Errorf("requeue job: %w", err)
 				}
-				if err := audit(ctx, tx, job.packageID, "job.requeued", detail); err != nil {
+				if err := audit(ctx, tx, actorWorker, job.packageID, "job.requeued", detail); err != nil {
 					return err
 				}
 				requeued++
@@ -211,7 +211,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 				return err
 			}
 			detail["reason"] = reason
-			if err := audit(ctx, tx, job.packageID, "package.failed", detail); err != nil {
+			if err := audit(ctx, tx, actorWorker, job.packageID, "package.failed", detail); err != nil {
 				return err
 			}
 			failed++
@@ -280,15 +280,21 @@ func movePackage(ctx context.Context, tx pgx.Tx, packageID string, to status.Sta
 	return nil
 }
 
-// audit adds one event to the audit trail, as the worker.
-func audit(ctx context.Context, tx pgx.Tx, packageID, action string, detail map[string]any) error {
+// Who acted, as written in the audit trail.
+const (
+	actorWorker = "worker"
+	actorLab    = "lab"
+)
+
+// audit adds one event to the audit trail.
+func audit(ctx context.Context, tx pgx.Tx, actor, packageID, action string, detail map[string]any) error {
 	encoded, err := json.Marshal(detail)
 	if err != nil {
 		return fmt.Errorf("encode audit detail: %w", err)
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_events (package_id, actor, action, detail)
-		VALUES ($1, 'worker', $2, $3)`, packageID, action, encoded)
+		VALUES ($1, $2, $3, $4)`, packageID, actor, action, encoded)
 	if err != nil {
 		return fmt.Errorf("insert audit event %s: %w", action, err)
 	}
