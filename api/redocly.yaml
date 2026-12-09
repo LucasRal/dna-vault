@@ -6,3 +6,7 @@ rules:
   info-license: off
   # The only server for now is the local one.
   no-server-example.com: off
+  # Every operation must document a client error. Raised from a warning to an
+  # error so that make lint fails without one. The health check is the one
+  # exception, listed in .redocly.lint-ignore.yaml.
+  operation-4xx-response: error
