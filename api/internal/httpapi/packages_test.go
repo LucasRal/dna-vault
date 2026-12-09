@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,14 @@ func (f *fakeObjects) Put(_ context.Context, key string, body io.Reader) error {
 	}
 	f.objects[key] = data
 	return nil
+}
+
+func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	data, found := f.objects[key]
+	if !found {
+		return nil, errors.New("no such object: " + key)
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 func (f *fakeObjects) Delete(_ context.Context, key string) error {
@@ -401,5 +410,103 @@ func TestHealthNeedsNoToken(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+}
+
+// tenStrands is a small design: ten strands of four letters.
+func tenStrands() []byte {
+	var b strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&b, ">strand_%06d\nACGT\n", i)
+	}
+	return []byte(b.String())
+}
+
+// encodedPackage puts an encoded package and its design straight into the fakes.
+func encodedPackage(st *fakeStore, objects *fakeObjects) string {
+	const id = "33333333-3333-4333-8333-333333333333"
+	key := "designs/" + id + ".fasta"
+	strands := 10
+	st.packages = append(st.packages, store.Package{
+		ID: id, Owner: "demo", FileName: "a.enc", Status: "awaiting_write",
+		DesignKey: &key, StrandCount: &strands,
+	})
+	objects.objects[key] = tenStrands()
+	return id
+}
+
+func TestDesignPreviewReturnsTheFirstFiveStrands(t *testing.T) {
+	h, st, objects := testServer()
+	id := encodedPackage(st, objects)
+
+	rec := get(h, "/packages/"+id+"/design-preview", testToken)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", got)
+	}
+	want := ">strand_000001\nACGT\n>strand_000002\nACGT\n>strand_000003\nACGT\n>strand_000004\nACGT\n>strand_000005\nACGT\n"
+	if rec.Body.String() != want {
+		t.Errorf("body = %q, want the first five strands", rec.Body)
+	}
+}
+
+func TestDesignPreviewHonoursTheStrandsParameter(t *testing.T) {
+	h, st, objects := testServer()
+	id := encodedPackage(st, objects)
+
+	two := get(h, "/packages/"+id+"/design-preview?strands=2", testToken)
+	if got := strings.Count(two.Body.String(), ">strand_"); two.Code != http.StatusOK || got != 2 {
+		t.Errorf("strands=2: status %d with %d strands, want 200 with 2", two.Code, got)
+	}
+
+	// Asking for more than the design has returns what there is.
+	all := get(h, "/packages/"+id+"/design-preview?strands=50", testToken)
+	if got := strings.Count(all.Body.String(), ">strand_"); all.Code != http.StatusOK || got != 10 {
+		t.Errorf("strands=50: status %d with %d strands, want 200 with 10", all.Code, got)
+	}
+
+	for _, bad := range []string{"0", "51", "-1", "abc"} {
+		rec := get(h, "/packages/"+id+"/design-preview?strands="+bad, testToken)
+		if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "bad_request" {
+			t.Errorf("strands=%s: status %d, want 400 bad_request", bad, rec.Code)
+		}
+	}
+}
+
+func TestDesignPreviewBeforeEncodingAndAfterThePurge(t *testing.T) {
+	h, st, _ := testServer()
+	purged := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	st.packages = append(st.packages,
+		// Not encoded yet: there is no design.
+		store.Package{ID: "44444444-4444-4444-8444-444444444444", Owner: "demo", Status: "uploaded"},
+		// Vaulted: the design existed and was deleted (rule 3).
+		store.Package{ID: "55555555-5555-4555-8555-555555555555", Owner: "demo", Status: "vaulted", PurgedAt: &purged},
+		// Someone else's.
+		store.Package{ID: "66666666-6666-4666-8666-666666666666", Owner: "someone-else", Status: "awaiting_write"},
+	)
+
+	cases := []struct {
+		name, id   string
+		wantStatus int
+		wantCode   string
+	}{
+		{"not encoded yet", "44444444-4444-4444-8444-444444444444", http.StatusConflict, "invalid_status"},
+		{"purged after vaulting", "55555555-5555-4555-8555-555555555555", http.StatusGone, "design_purged"},
+		{"someone else's package", "66666666-6666-4666-8666-666666666666", http.StatusNotFound, "not_found"},
+		{"unknown package", "77777777-7777-4777-8777-777777777777", http.StatusNotFound, "not_found"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := get(h, "/packages/"+tc.id+"/design-preview", testToken)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body)
+			}
+			if code := errorCode(t, rec); code != tc.wantCode {
+				t.Errorf("error code = %q, want %q", code, tc.wantCode)
+			}
+		})
 	}
 }

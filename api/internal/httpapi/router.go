@@ -31,6 +31,7 @@ type PackageStore interface {
 // ObjectStore is what the handlers need from the object store.
 type ObjectStore interface {
 	Put(ctx context.Context, key string, body io.Reader) error
+	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
 }
 
@@ -88,6 +89,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	packages.POST("", h.upload)
 	packages.GET("", h.list)
 	packages.GET("/:id", h.get)
+	packages.GET("/:id/design-preview", h.designPreview)
 
 	return r
 }

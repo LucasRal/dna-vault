@@ -91,6 +91,21 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader) error {
 	return nil
 }
 
+// Get opens the object under key for reading. The caller must Close it.
+//
+// The body is a stream: nothing is loaded into memory until it is read, so a
+// caller that only wants the beginning can stop early.
+func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get object %s: %w", key, err)
+	}
+	return out.Body, nil
+}
+
 // Delete removes the object under key. Deleting a missing object is not an
 // error.
 func (s *Store) Delete(ctx context.Context, key string) error {

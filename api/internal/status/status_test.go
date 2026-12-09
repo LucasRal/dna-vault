@@ -18,7 +18,7 @@ type move struct {
 // not in this list must be refused.
 var allowedMoves = []move{
 	{Uploaded, Encoded},           // the codec worker produced the design
-	{Encoded, AwaitingWrite},      // the lab claimed the write job
+	{Encoded, AwaitingWrite},      // the write job is queued for the lab
 	{AwaitingWrite, Written},      // the operator approved; the lab stored it
 	{Written, Vaulted},            // read-back verified; platform copies purged
 	{Vaulted, RecoveryRequested},  // the customer asks for the file

@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +12,8 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -136,6 +140,83 @@ func (h *handlers) get(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, toPackageJSON(pkg))
+}
+
+// designPreview handles GET /packages/{id}/design-preview: the first strands
+// of the DNA design, as FASTA text.
+func (h *handlers) designPreview(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	id := c.Param("id")
+	if err := uuid.Validate(id); err != nil {
+		writeError(c, http.StatusBadRequest, "bad_request", "The package id must be a UUID.")
+		return
+	}
+	// DefaultQuery returns the fallback when the parameter is absent.
+	strands, err := strconv.Atoi(c.DefaultQuery("strands", "5"))
+	if err != nil || strands < 1 || strands > 50 {
+		writeError(c, http.StatusBadRequest, "bad_request", "The query parameter strands must be a number from 1 to 50.")
+		return
+	}
+
+	pkg, err := h.deps.Store.GetPackage(ctx, demoOwner, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c, http.StatusNotFound, "not_found", "Package not found.")
+		return
+	}
+	if err != nil {
+		internalError(c, "get package", err)
+		return
+	}
+
+	// No design to show: either it was deleted after vaulting, or it does not
+	// exist yet. The two get different answers, so the portal can explain.
+	if pkg.DesignKey == nil {
+		if pkg.PurgedAt != nil {
+			writeError(c, http.StatusGone, "design_purged", "The design was deleted when the package was vaulted.")
+			return
+		}
+		writeError(c, http.StatusConflict, "invalid_status",
+			fmt.Sprintf("The design is not available while the package is %s.", pkg.Status))
+		return
+	}
+
+	body, err := h.deps.Objects.Get(ctx, *pkg.DesignKey)
+	if err != nil {
+		internalError(c, "read design", err)
+		return
+	}
+	defer body.Close()
+
+	preview, err := firstStrands(body, strands)
+	if err != nil {
+		internalError(c, "read design", err)
+		return
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", preview)
+}
+
+// firstStrands reads FASTA text and returns its first n strands. It stops
+// reading as soon as it has them, so a large design is never read whole.
+func firstStrands(fasta io.Reader, n int) ([]byte, error) {
+	var out bytes.Buffer
+	seen := 0
+	scanner := bufio.NewScanner(fasta)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, ">") {
+			seen++
+			if seen > n {
+				break // the title of strand n+1: we have enough
+			}
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // removeObject deletes a stored object after a failure.

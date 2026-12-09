@@ -155,9 +155,9 @@ paths:
       operationId: getDesignPreview
       summary: See the first strands of the DNA design
       description: |
-        Returns the first strands of the design as FASTA text. Available from
-        `encoded` until the package is vaulted: after that the platform has
-        deleted the design, and this endpoint answers 410.
+        Returns the first strands of the design as FASTA text. Available once
+        the package is encoded (409 before that) and until it is vaulted: after
+        that the platform has deleted the design, and this endpoint answers 410.
       security:
         - customerToken: []
       parameters:
@@ -460,8 +460,10 @@ components:
         Where a package is in its lifecycle.
 
         - `uploaded`: stored, waiting to be encoded.
-        - `encoded`: the DNA design exists; waiting for the lab to take it.
-        - `awaiting_write`: the lab has the job; waiting for operator approval.
+        - `encoded`: the DNA design exists. A package only passes through this
+          status, on its way to `awaiting_write`.
+        - `awaiting_write`: the design is queued for the lab; nothing is written
+          until the lab takes the job and its operator approves.
         - `written`: stored in the lab's vault; waiting for verification.
         - `vaulted`: verified, and the platform deleted its copies.
         - `recovery_requested`: the customer asked for the file back.

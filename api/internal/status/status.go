@@ -20,9 +20,12 @@ type Status string
 const (
 	// Uploaded: the encrypted file is stored; an encode job is queued.
 	Uploaded Status = "uploaded"
-	// Encoded: the codec produced the DNA design; a write job waits for the lab.
+	// Encoded: the codec produced the DNA design. A package only passes
+	// through this status: the worker queues the write job in the same
+	// transaction and moves it on to AwaitingWrite.
 	Encoded Status = "encoded"
-	// AwaitingWrite: the lab claimed the write job; the operator must approve.
+	// AwaitingWrite: a write job is queued for the lab. The lab must take it
+	// and its operator must approve before anything is written.
 	AwaitingWrite Status = "awaiting_write"
 	// Written: the lab stored the sequence and sent back a first read.
 	Written Status = "written"
