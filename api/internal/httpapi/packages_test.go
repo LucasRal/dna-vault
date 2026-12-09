@@ -70,6 +70,23 @@ type fakeStore struct {
 	designKeys    map[string]string
 	completed     []string
 	failedReasons map[string]string
+	readsKeys     map[string]string
+	needReads     bool // answer like the real store: no complete without reads
+}
+
+func (f *fakeStore) CheckLabJobClaimed(_ context.Context, jobID string) error {
+	return f.heldByLab(jobID)
+}
+
+func (f *fakeStore) SetLabJobReads(_ context.Context, jobID, key string) error {
+	if err := f.heldByLab(jobID); err != nil {
+		return err
+	}
+	if f.readsKeys == nil {
+		f.readsKeys = map[string]string{}
+	}
+	f.readsKeys[jobID] = key
+	return nil
 }
 
 func (f *fakeStore) ClaimLabJob(context.Context) (store.LabJob, error) {
@@ -109,6 +126,9 @@ func (f *fakeStore) LabJobDesignKey(_ context.Context, jobID string) (string, er
 func (f *fakeStore) CompleteLabJob(_ context.Context, jobID string) error {
 	if err := f.heldByLab(jobID); err != nil {
 		return err
+	}
+	if f.needReads && f.readsKeys[jobID] == "" {
+		return store.ErrReadsMissing
 	}
 	f.completed = append(f.completed, jobID)
 	return nil

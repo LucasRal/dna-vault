@@ -93,6 +93,65 @@ func (h *handlers) labDesign(c *gin.Context) {
 	}
 }
 
+// maxReadBytes is the largest read-back accepted. A sequence is text: about 6
+// bytes of FASTA per byte of the original file (error-correction data, four
+// letters per byte, strand titles). Eight times the upload limit, plus room
+// for the smallest files, covers every legitimate read and nothing more.
+func (h *handlers) maxReadBytes() int64 {
+	return h.deps.MaxUploadBytes*8 + 64*1024
+}
+
+// labReads handles PUT /lab/jobs/{id}/reads: what the lab read back from the
+// vault, as FASTA text. It is stored for the verify job to check.
+func (h *handlers) labReads(c *gin.Context) {
+	ctx := c.Request.Context()
+	jobID, ok := jobIDParam(c)
+	if !ok {
+		return
+	}
+	max := h.maxReadBytes()
+	if c.Request.ContentLength > max {
+		writeError(c, http.StatusRequestEntityTooLarge, "too_large", tooLargeMessage(max))
+		return
+	}
+	if c.Request.ContentLength == 0 {
+		writeError(c, http.StatusBadRequest, "bad_request", "The body must be the sequence as FASTA text.")
+		return
+	}
+
+	// Ask before accepting the bytes: a caller with no claimed job should not
+	// get to fill the object store.
+	if err := h.deps.Store.CheckLabJobClaimed(ctx, jobID); err != nil {
+		labJobError(c, "check lab job", err)
+		return
+	}
+
+	// One key per job: sending again overwrites the previous read.
+	key := "reads/" + jobID + ".fasta"
+	limited := &limitedReader{source: c.Request.Body, max: max}
+	if err := h.deps.Objects.Put(ctx, key, limited); err != nil {
+		h.removeObject(ctx, key)
+		if limited.exceeded {
+			writeError(c, http.StatusRequestEntityTooLarge, "too_large", tooLargeMessage(max))
+			return
+		}
+		internalError(c, "store reads", err)
+		return
+	}
+	if limited.read == 0 {
+		h.removeObject(ctx, key)
+		writeError(c, http.StatusBadRequest, "bad_request", "The body must be the sequence as FASTA text.")
+		return
+	}
+
+	if err := h.deps.Store.SetLabJobReads(ctx, jobID, key); err != nil {
+		h.removeObject(ctx, key)
+		labJobError(c, "record reads", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // labComplete handles POST /lab/jobs/{id}/complete.
 func (h *handlers) labComplete(c *gin.Context) {
 	jobID, ok := jobIDParam(c)
@@ -161,6 +220,9 @@ func labJobError(c *gin.Context, what string, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not_found", "Job not found.")
+	case errors.Is(err, store.ErrReadsMissing):
+		writeError(c, http.StatusConflict, "invalid_status",
+			"Send what was read back from the vault (PUT .../reads) before reporting the job done.")
 	case errors.As(err, &statusErr):
 		writeError(c, http.StatusConflict, "invalid_status",
 			fmt.Sprintf("This needs a job claimed by the lab; the job is %s.", statusErr.Status))

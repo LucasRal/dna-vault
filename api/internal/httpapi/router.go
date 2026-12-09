@@ -30,6 +30,8 @@ type PackageStore interface {
 	// The lab's side (lab.go).
 	ClaimLabJob(ctx context.Context) (store.LabJob, error)
 	LabJobDesignKey(ctx context.Context, jobID string) (string, error)
+	CheckLabJobClaimed(ctx context.Context, jobID string) error
+	SetLabJobReads(ctx context.Context, jobID, key string) error
 	CompleteLabJob(ctx context.Context, jobID string) error
 	FailLabJob(ctx context.Context, jobID, reason string) error
 }
@@ -104,6 +106,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	lab := r.Group("/lab/jobs", requireToken(deps.LabToken))
 	lab.POST("/claim", h.labClaim)
 	lab.GET("/:id/design", h.labDesign)
+	lab.PUT("/:id/reads", h.labReads)
 	lab.POST("/:id/complete", h.labComplete)
 	lab.POST("/:id/fail", h.labFail)
 

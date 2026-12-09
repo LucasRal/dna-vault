@@ -210,3 +210,88 @@ func TestFailNeedsAReason(t *testing.T) {
 		t.Errorf("a failure was recorded without a valid reason")
 	}
 }
+
+func putReads(h http.Handler, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, "/lab/jobs/"+labJobID+"/reads", strings.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestReadsAreStoredForAClaimedJob(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+	const read = ">strand_000001\nACGT\n"
+
+	rec := putReads(h, testLabToken, read)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204: %s", rec.Code, rec.Body)
+	}
+	key := "reads/" + labJobID + ".fasta"
+	if string(objects.objects[key]) != read {
+		t.Errorf("the object %s is %q, want the body", key, objects.objects[key])
+	}
+	if st.readsKeys[labJobID] != key {
+		t.Errorf("recorded key = %q, want %s", st.readsKeys[labJobID], key)
+	}
+
+	// Sending again replaces the previous read.
+	if rec := putReads(h, testLabToken, read+">strand_000002\nTTTT\n"); rec.Code != http.StatusNoContent {
+		t.Fatalf("second send: status %d", rec.Code)
+	}
+	if !strings.Contains(string(objects.objects[key]), "strand_000002") {
+		t.Errorf("the second read did not replace the first")
+	}
+}
+
+func TestReadsAreRefusedWhenTheyShouldBe(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects) // queued, not claimed yet
+
+	if rec := putReads(h, testToken, "ACGT"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the customer token: status %d, want 401", rec.Code)
+	}
+	if rec := putReads(h, testLabToken, "ACGT"); rec.Code != http.StatusConflict || errorCode(t, rec) != "invalid_status" {
+		t.Errorf("a job that is not claimed: status %d, want 409 invalid_status", rec.Code)
+	}
+
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+	if rec := putReads(h, testLabToken, ""); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "bad_request" {
+		t.Errorf("an empty body: status %d, want 400 bad_request", rec.Code)
+	}
+	// The limit follows the upload limit (1 KB in tests): a read of a file
+	// that size is a few KB of letters, never hundreds.
+	if rec := putReads(h, testLabToken, strings.Repeat("ACGT", 50_000)); rec.Code != http.StatusRequestEntityTooLarge || errorCode(t, rec) != "too_large" {
+		t.Errorf("200 KB of letters: status %d, want 413 too_large", rec.Code)
+	}
+	if len(st.readsKeys) != 0 {
+		t.Errorf("a refused read was recorded: %v", st.readsKeys)
+	}
+	if _, stored := objects.objects["reads/"+labJobID+".fasta"]; stored {
+		t.Errorf("a refused read was left in the object store")
+	}
+}
+
+func TestCompleteWithoutReadsAnswers409(t *testing.T) {
+	h, st, objects := testServer()
+	queueWriteJob(st, objects)
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+	st.needReads = true
+
+	rec := call(h, http.MethodPost, "/lab/jobs/"+labJobID+"/complete", testLabToken, "")
+	if rec.Code != http.StatusConflict || errorCode(t, rec) != "invalid_status" {
+		t.Fatalf("status = %d, want 409 invalid_status: %s", rec.Code, rec.Body)
+	}
+
+	putReads(h, testLabToken, ">strand_000001\nACGT\n")
+	rec = call(h, http.MethodPost, "/lab/jobs/"+labJobID+"/complete", testLabToken, "")
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("after the reads: status %d, want 204", rec.Code)
+	}
+}
