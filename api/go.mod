@@ -7,6 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/feature/s3/manager v1.23.38
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
+	github.com/aws/smithy-go v1.29.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
@@ -22,7 +23,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16 // indirect
-	github.com/aws/smithy-go v1.29.0 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.0 // indirect
 	github.com/bytedance/sonic/loader v0.5.0 // indirect

@@ -45,6 +45,13 @@ func (r Runner) Encode(ctx context.Context, in, out string) error {
 	return r.run(ctx, "encode", in, out)
 }
 
+// Decode runs `codec decode <in> <out>`. The codec repairs what it can and
+// checks its own embedded checksum; if it cannot give back the exact bytes it
+// exits with an error and writes no output file.
+func (r Runner) Decode(ctx context.Context, in, out string) error {
+	return r.run(ctx, "decode", in, out)
+}
+
 // run starts the program with the given arguments and waits for it.
 func (r Runner) run(ctx context.Context, args ...string) error {
 	// The run gets its own deadline. If the surrounding context is cancelled

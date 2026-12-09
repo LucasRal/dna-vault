@@ -24,6 +24,39 @@ type fakeJobs struct {
 	failed      []store.EncodeFailure
 	requeues    int
 	completeErr error
+
+	// The verify job's side.
+	verified      []string // package ids recorded as verified
+	vaulted       []string // package ids purged and vaulted
+	verifyFailed  []store.VerifyFailure
+	events        *[]string // a shared log of what happened, in order
+	markVerifyErr error
+}
+
+func (f *fakeJobs) log(event string) {
+	if f.events != nil {
+		*f.events = append(*f.events, event)
+	}
+}
+
+func (f *fakeJobs) MarkVerified(_ context.Context, r store.VerifyResult) error {
+	if f.markVerifyErr != nil {
+		return f.markVerifyErr
+	}
+	f.verified = append(f.verified, r.PackageID)
+	f.log("verified")
+	return nil
+}
+
+func (f *fakeJobs) CompleteVerify(_ context.Context, r store.VerifyResult) error {
+	f.vaulted = append(f.vaulted, r.PackageID)
+	f.log("vaulted")
+	return nil
+}
+
+func (f *fakeJobs) FailVerify(_ context.Context, r store.VerifyFailure) error {
+	f.verifyFailed = append(f.verifyFailed, r)
+	return nil
 }
 
 func (f *fakeJobs) ClaimJob(_ context.Context, _ string, _ []string) (store.Job, error) {
@@ -59,6 +92,11 @@ type fakeObjects struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	getErr  error
+
+	gets       int       // how many objects were opened
+	deletes    []string  // every key Delete was called with, in order
+	failDelete int       // when 2, the 2nd Delete call fails (0: never)
+	events     *[]string // a shared log of what happened, in order
 }
 
 // objectsSnapshot returns the keys currently stored.
@@ -83,6 +121,7 @@ func (f *fakeObjects) has(key string) bool {
 func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.gets++
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -107,7 +146,15 @@ func (f *fakeObjects) Put(_ context.Context, key string, body io.Reader) error {
 func (f *fakeObjects) Delete(_ context.Context, key string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deletes = append(f.deletes, key)
+	if f.failDelete == len(f.deletes) {
+		return errors.New("the object store stopped answering")
+	}
+	// Like the real store: deleting what is not there is not an error.
 	delete(f.objects, key)
+	if f.events != nil {
+		*f.events = append(*f.events, "deleted "+key)
+	}
 	return nil
 }
 
@@ -117,6 +164,23 @@ type fakeCodec struct {
 	err      error
 	sawInput []byte
 	workDir  string
+
+	decodes   int    // how many times Decode ran
+	decodesTo []byte // what Decode writes as the recovered file
+}
+
+func (f *fakeCodec) Decode(_ context.Context, in, out string) error {
+	f.decodes++
+	f.workDir = filepath.Dir(in)
+	data, err := os.ReadFile(in)
+	if err != nil {
+		return err
+	}
+	f.sawInput = data
+	if f.err != nil {
+		return f.err
+	}
+	return os.WriteFile(out, f.decodesTo, 0o600)
 }
 
 func (f *fakeCodec) Encode(_ context.Context, in, out string) error {

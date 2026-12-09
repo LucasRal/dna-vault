@@ -19,16 +19,19 @@ import (
 	"dna-vault/api/internal/store"
 )
 
-// kinds are the jobs this worker takes. Today only encode has code behind it;
-// verify and decode arrive with the recovery lessons. The lab's kinds (write,
-// read) are never listed here.
-var kinds = []string{"encode"}
+// kinds are the jobs this worker takes: encode (file to design) and verify
+// (check the lab's read-back, then purge). Decode arrives with recovery. The
+// lab's kinds (write, read) are never listed here.
+var kinds = []string{"encode", "verify"}
 
 // JobStore is what the worker needs from the database.
 type JobStore interface {
 	ClaimJob(ctx context.Context, worker string, kinds []string) (store.Job, error)
 	CompleteEncode(ctx context.Context, r store.EncodeResult) error
 	FailEncode(ctx context.Context, f store.EncodeFailure) error
+	MarkVerified(ctx context.Context, r store.VerifyResult) error
+	CompleteVerify(ctx context.Context, r store.VerifyResult) error
+	FailVerify(ctx context.Context, f store.VerifyFailure) error
 	RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter time.Duration, maxAttempts int) (requeued, failed int, err error)
 }
 
@@ -42,6 +45,7 @@ type ObjectStore interface {
 // Codec is what the worker needs from the codec program.
 type Codec interface {
 	Encode(ctx context.Context, in, out string) error
+	Decode(ctx context.Context, in, out string) error
 }
 
 // Worker holds the worker's dependencies and settings.
@@ -135,7 +139,16 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	log := slog.With("job", job.ID, "package", job.PackageID, "attempt", job.Attempts)
 	log.Info("job claimed", "kind", job.Kind)
 
-	if err := w.encode(jobCtx, job); err != nil {
+	// GO (switch): no `break` needed, each case ends by itself.
+	switch job.Kind {
+	case "encode":
+		err = w.encode(jobCtx, job)
+	case "verify":
+		err = w.verify(jobCtx, job)
+	default:
+		err = fmt.Errorf("no code for %q jobs", job.Kind)
+	}
+	if err != nil {
 		return true, fmt.Errorf("job %s: %w", job.ID, err)
 	}
 	log.Info("job finished")

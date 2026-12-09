@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // Settings says where the store is and how to sign requests to it.
@@ -106,14 +107,31 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return out.Body, nil
 }
 
-// Delete removes the object under key. Deleting a missing object is not an
-// error.
+// Delete makes sure no object exists under key. Deleting a missing object is
+// not an error.
+//
+// IDEMPOTENCY: an operation is idempotent when doing it twice leaves the same
+// result as doing it once. "Make sure X is gone" is idempotent; "remove X,
+// and complain if it was not there" is not. The purge depends on the first
+// kind: after a crash it runs again from the top, and must not trip over the
+// objects it already deleted.
+//
+// Most S3-compatible stores answer 204 whether or not the object existed. Some
+// answer 404 NoSuchKey. Both mean the goal is reached. Anything else (access
+// denied, no such bucket, a timeout) means we do NOT know that the object is
+// gone, and stays an error.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
+		// smithy.APIError is the interface every error answer of the store
+		// satisfies; ErrorCode is the <Code> of its XML body.
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchKey" {
+			return nil
+		}
 		return fmt.Errorf("delete object %s: %w", key, err)
 	}
 	return nil
