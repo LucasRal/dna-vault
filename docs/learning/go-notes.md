@@ -306,3 +306,140 @@ languages. It is built from the repository root, because it needs both
 The Go stage cross-compiles on the build machine's own CPU. The Rust stage runs
 on the target CPU, so building for the other architecture goes through
 emulation: slower, but with nothing extra to configure.
+
+## Pull, not push: why the lab asks for its work
+
+There are two ways to get a job from the platform to the lab.
+
+- **Push:** the platform calls the lab. The lab must then listen on a port the
+  platform can reach, and run code that parses whatever arrives.
+- **Pull:** the lab calls the platform on a timer and asks "anything for me?".
+  The lab only makes outgoing calls.
+
+This project only pulls (rule 2), because of what each one costs the lab:
+
+| | Push | Pull |
+| --- | --- | --- |
+| The lab must accept incoming connections | Yes | No |
+| The platform must know the lab's address | Yes | No |
+| If the platform is taken over | The attacker has a line into the lab | The attacker can only offer jobs, and a person still has to approve each one |
+| The price | None | A delay of up to one poll interval |
+
+In the code this shows as an asymmetry. The lab has `API_URL`. The API has no
+setting for the lab at all, only `LAB_TOKEN`, a secret it checks on requests
+the lab makes. `api/internal/config/rule2_test.go` reads every Go file of the
+api module and fails if a lab setting or address appears. It caught one on its
+first run: an example URL in a comment.
+
+First seen: `api/internal/httpapi/lab.go` and `lab/internal/platform/client.go`
+(lesson 3.1).
+
+## html/template and escaping
+
+The operator page is rendered on the server with `html/template`:
+
+```go
+//go:embed page.html
+var pageHTML string
+
+var page = template.Must(template.New("page").Parse(pageHTML))
+...
+page.Execute(w, data)
+```
+
+In the template, `{{.LastError}}` prints a field, `{{range .Waiting}}` loops,
+`{{if .Busy}}` branches.
+
+The important part is what you do not write. `html/template` knows the HTML
+around every `{{value}}` and escapes the value for that exact spot:
+
+| Where the value lands | What happens to `<script>` |
+| --- | --- |
+| Text: `<p>{{.LastError}}</p>` | Becomes `&lt;script&gt;` |
+| Attribute: `value="{{.X}}"` | Quotes are escaped too |
+| URL: `action="/jobs/{{.ID}}/approve"` | Escaped as part of a URL |
+
+So a message that came over the network is shown as text and can never run in
+the operator's browser. In React, JSX does the same for text. The difference
+from `text/template` (same syntax, no escaping) is the reason to never use that
+one for HTML.
+
+`template.Must` stops the program at start-up if the template is broken.
+`//go:embed` copies the file into the binary at build time.
+
+First seen: `lab/internal/operator/operator.go`.
+
+## The goroutine + mutex shape
+
+The lab does two things at once, and both use the same waiting list:
+
+```
+poller goroutine  --adds jobs-->   +---------------------+
+                                   | Station             |
+page request      --reads list-->  |   mu      sync.Mutex|
+page request      --approves-->    |   waiting map       |
+                                   +---------------------+
+```
+
+A Go map must not be touched by two goroutines at the same time. The mutex is
+the lock: `Lock()` lets one goroutine in, the others wait until `Unlock()`.
+
+```go
+func (s *Station) begin(jobID string) (platform.Job, error) {
+    s.mu.Lock()
+    defer s.mu.Unlock()
+    w, found := s.waiting[jobID]
+    if !found { return platform.Job{}, ErrNotWaiting }
+    if w.Busy { return platform.Job{}, ErrBusy }
+    w.Busy = true
+    return w.Job, nil
+}
+```
+
+Three habits:
+
+1. **Keep the mutex next to what it protects**, and only touch that data in
+   small methods that lock, work, unlock.
+2. **Never hold the lock during slow work.** `Approve` locks to mark the job
+   busy, unlocks, downloads and writes for as long as it takes, then locks
+   again to record the result. Holding it throughout would freeze the page and
+   the poller.
+3. **Check and change in one locked step.** `begin` reads `Busy` and sets it
+   under the same lock, so of two clicks arriving together exactly one wins.
+
+Hand out copies, not the map: `Waiting()` returns a new slice, because the
+caller reads it after the lock is released.
+
+`go test -race` runs the tests with a detector that reports any unprotected
+shared access. The lab's tests pass under it.
+
+First seen: `lab/internal/station/station.go`.
+
+## The standard library's router
+
+The lab uses no web framework. Since Go 1.22, `net/http` routes on method and
+path placeholders by itself:
+
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("GET /{$}", h.show)                    // the root, exactly
+mux.HandleFunc("POST /jobs/{id}/approve", h.approve)  // r.PathValue("id")
+```
+
+A handler is `func(w http.ResponseWriter, r *http.Request)`: two objects, where
+Gin has one `c`. Middleware is a function that takes a handler and returns a
+handler (`requirePassword`). A wrong method gets 405 automatically.
+
+The API keeps Gin; the lab shows the same ideas with nothing added. That also
+means the lab's module has no dependency to audit.
+
+First seen: `lab/internal/operator/operator.go`.
+
+## Writing a file all or nothing
+
+`vault.Save` writes to a temporary file in the same folder, forces it to disk
+(`Sync`), then renames it to its final name. A rename within one disk is a
+single step: the final name either does not exist or holds the whole file. A
+download that is cut half-way leaves nothing behind that looks like a sequence.
+
+First seen: `lab/internal/vault/vault.go`.
