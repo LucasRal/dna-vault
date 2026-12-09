@@ -7,11 +7,19 @@ GO_MODULES := api lab
 # same rules. npx downloads it on first use and keeps it in npm's cache.
 OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
-.PHONY: test lint fmt e2e
+.PHONY: test test-integration lint fmt e2e
 
 test:
 	cd codec && cargo test
 	@for m in $(GO_MODULES); do (cd $$m && go test ./...) || exit 1; done
+
+# The tests that need a real PostgreSQL. This starts the one from Compose and
+# points the tests at it; each test creates and drops its own database.
+# The port comes from the same variable Compose uses (default 5432).
+test-integration:
+	docker compose up --detach --wait postgres
+	cd api && TEST_DATABASE_URL="postgres://$${POSTGRES_USER:-dnavault}:$${POSTGRES_PASSWORD:-dnavault}@127.0.0.1:$${POSTGRES_PORT:-5432}/$${POSTGRES_DB:-dnavault}?sslmode=disable" \
+		go test -count=1 ./internal/store/...
 
 lint:
 	cd codec && cargo fmt --check

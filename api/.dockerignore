@@ -1,0 +1,7 @@
+# Files the image build does not need. Keeps the build context small and the
+# cache stable.
+*.md
+*_test.go
+Dockerfile
+.dockerignore
+redocly.yaml

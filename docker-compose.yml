@@ -1,6 +1,9 @@
 # Local and server runtime. Settings come from environment variables; Compose
 # reads them from .env (see .env.example). The defaults after ":-" are for
 # local development only.
+#
+# Start-up order is driven by health checks: the api waits until the database
+# and the object store answer, not merely until their containers exist.
 services:
   postgres:
     image: postgres:18-alpine
@@ -22,5 +25,52 @@ services:
       retries: 10
       start_period: 5s
 
+  # An S3-compatible object store in one container. It holds the encrypted
+  # uploads and the designs until a package is vaulted. The api reaches it
+  # through the standard S3 client, so another store could replace it.
+  objectstore:
+    image: chrislusf/seaweedfs:4.57
+    environment:
+      # The store reads its one key pair from these two standard variables.
+      # Once a key is set, unsigned requests are refused.
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-dnavault}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-dnavault-secret}
+    ports:
+      - "127.0.0.1:${S3_PORT:-8333}:8333"
+    volumes:
+      - objectstore-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  api:
+    build: ./api
+    environment:
+      # Inside the Compose network, services reach each other by name.
+      DATABASE_URL: postgres://${POSTGRES_USER:-dnavault}:${POSTGRES_PASSWORD:-dnavault}@postgres:5432/${POSTGRES_DB:-dnavault}?sslmode=disable
+      S3_ENDPOINT: http://objectstore:8333
+      S3_BUCKET: ${S3_BUCKET:-packages}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-dnavault}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-dnavault-secret}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+      CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:-dev-customer-token}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
 volumes:
   postgres-data:
+  objectstore-data:

@@ -25,10 +25,11 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | Command | What it does |
 | --- | --- |
 | `make test` | Runs the Rust and Go tests |
+| `make test-integration` | Starts PostgreSQL and runs the Go tests that need a real database |
 | `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, and validates `api/openapi.yaml` |
 | `make fmt` | Formats Rust and Go code |
-| `make e2e` | Runs `scripts/e2e.sh` (end-to-end check) |
-| `docker compose up -d` | Starts PostgreSQL (settings from `.env`, see `.env.example`) |
+| `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
+| `docker compose up -d --build` | Starts PostgreSQL, the object store and the API (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
 
