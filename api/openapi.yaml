@@ -27,8 +27,36 @@ tags:
     description: Customer endpoints. A package is one encrypted file and its lifecycle.
   - name: lab
     description: Lab endpoints. The lab pulls its jobs and reports back.
+  - name: system
+    description: For operating the service, not for customers or the lab.
 
 paths:
+  /healthz:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Check that the API is up and can reach its database
+      description: Needs no token. Used by the container health check.
+      security: []
+      responses:
+        "200":
+          description: The API is healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: The database is not reachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /packages:
     post:
       tags: [packages]
