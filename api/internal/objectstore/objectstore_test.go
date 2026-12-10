@@ -2,6 +2,7 @@ package objectstore
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,27 @@ func TestDeletingAMissingObjectSucceeds(t *testing.T) {
 
 	if err := store.Delete(context.Background(), "uploads/already-gone"); err != nil {
 		t.Errorf("Delete of a missing object failed: %v", err)
+	}
+}
+
+func TestGettingAMissingObjectSaysNotFound(t *testing.T) {
+	store, _ := fakeS3(t, http.StatusNotFound, noSuchKey)
+
+	_, err := store.Get(context.Background(), "restored/already-gone.bin")
+
+	// errors.Is looks through the wrapping for the sentinel.
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get of a missing object gave %v, want ErrNotFound", err)
+	}
+}
+
+func TestGetReportsARealFailure(t *testing.T) {
+	store, _ := fakeS3(t, http.StatusForbidden, `<Error><Code>AccessDenied</Code><Message>no</Message></Error>`)
+
+	_, err := store.Get(context.Background(), "restored/x.bin")
+
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("Get gave %v, want a failure that is not ErrNotFound", err)
 	}
 }
 

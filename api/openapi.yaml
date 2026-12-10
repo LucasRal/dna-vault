@@ -205,6 +205,11 @@ paths:
 
         If the recovery fails (the operator refuses, or the read is too damaged
         to decode), the package returns to `vaulted` and can be requested again.
+        Nothing is delivered in that case: `latest_recovery` carries the reason
+        and the decode report.
+
+        Asking again while a restored file still waits to be downloaded ends
+        that download: the earlier copy is deleted.
       security:
         - customerToken: []
       responses:
@@ -231,8 +236,14 @@ paths:
       description: |
         Allowed when the package is `restored`. Returns the encrypted bytes,
         identical to what was uploaded: the platform compared their SHA-256
-        with the one recorded at upload before making them available. The
-        browser decrypts them with the key it kept.
+        with the one recorded at upload before making them available, and
+        again before sending them. The browser decrypts them with the key it
+        kept.
+
+        The file can be downloaded once. The platform then deletes its copy
+        and the package returns to `vaulted`; the DNA stays in the vault and
+        can be requested again. A file that is not downloaded before
+        `latest_recovery.expires_at` is deleted the same way.
       security:
         - customerToken: []
       responses:
@@ -258,6 +269,16 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "410":
+          description: The restored file is no longer available (code `restore_gone`). Ask for the file again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: restore_gone
+                  message: The restored file is no longer available. Ask for the file again.
 
   /lab/jobs/claim:
     post:
@@ -490,7 +511,9 @@ components:
         - `written`: stored in the lab's vault; waiting for verification.
         - `vaulted`: verified, and the platform deleted its copies.
         - `recovery_requested`: the customer asked for the file back.
-        - `restored`: recovered and verified; ready to download.
+        - `restored`: recovered and verified; a file waits to be downloaded.
+          After the download, or when the file expires, the package returns
+          to `vaulted`.
         - `failed`: a step before vaulting failed; see `failure_reason`.
 
         A recovery that fails does not fail the package. The package returns to
@@ -580,6 +603,9 @@ components:
         - status
         - error_rate
         - read_seed
+        - report
+        - expires_at
+        - downloaded_at
         - failure_reason
         - created_at
         - finished_at
@@ -603,6 +629,19 @@ components:
           minimum: 0
           maximum: 4294967295
           description: The seed the lab reported for its read. With the rate, it makes the read reproducible.
+        report:
+          oneOf:
+            - $ref: "#/components/schemas/DecodeReport"
+            - type: "null"
+          description: What the decode counted. Null until a decode ran.
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: Until when the restored file can be downloaded. Null unless the request was restored.
+        downloaded_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the restored file was downloaded. Null if it has not been, or if it expired first.
         failure_reason:
           type: [string, "null"]
           description: Why it failed. Null unless the status is `failed`.
@@ -612,6 +651,31 @@ components:
         finished_at:
           type: [string, "null"]
           format: date-time
+
+    DecodeReport:
+      type: object
+      description: |
+        What the codec counted while repairing a read. A sequence is cut into
+        blocks of 255 bytes; each block can have up to 32 wrong bytes
+        corrected. One block beyond repair fails the whole decode.
+      required: [blocks, corrected_bytes, failed_blocks]
+      properties:
+        blocks:
+          type: integer
+          minimum: 0
+          description: The number of blocks in the sequence.
+        corrected_bytes:
+          type: integer
+          minimum: 0
+          description: Wrong bytes found and corrected, in the blocks that were repaired.
+        failed_blocks:
+          type: integer
+          minimum: 0
+          description: Blocks with too many wrong bytes to repair. Above zero, the decode failed.
+      example:
+        blocks: 524
+        corrected_bytes: 5120
+        failed_blocks: 0
 
     LabJob:
       type: object
@@ -679,6 +743,7 @@ components:
                 - not_found
                 - invalid_status
                 - design_purged
+                - restore_gone
                 - too_large
                 - checksum_mismatch
                 - internal

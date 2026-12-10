@@ -92,6 +92,9 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader) error {
 	return nil
 }
 
+// ErrNotFound is returned by Get when no object exists under the key.
+var ErrNotFound = errors.New("no such object")
+
 // Get opens the object under key for reading. The caller must Close it.
 //
 // The body is a stream: nothing is loaded into memory until it is read, so a
@@ -102,6 +105,12 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 		Key:    aws.String(key),
 	})
 	if err != nil {
+		// "It is not there" is an answer some callers handle (a file that
+		// was already delivered and deleted); anything else is a failure.
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchKey" {
+			return nil, fmt.Errorf("get object %s: %w", key, ErrNotFound)
+		}
 		return nil, fmt.Errorf("get object %s: %w", key, err)
 	}
 	return out.Body, nil

@@ -285,14 +285,18 @@ type packageJSON struct {
 }
 
 type recoveryJSON struct {
-	ID            string     `json:"id"`
-	PackageID     string     `json:"package_id"`
-	Status        string     `json:"status"`
-	ErrorRate     *float64   `json:"error_rate"`
-	ReadSeed      *int64     `json:"read_seed"`
-	FailureReason *string    `json:"failure_reason"`
-	CreatedAt     time.Time  `json:"created_at"`
-	FinishedAt    *time.Time `json:"finished_at"`
+	ID        string   `json:"id"`
+	PackageID string   `json:"package_id"`
+	Status    string   `json:"status"`
+	ErrorRate *float64 `json:"error_rate"`
+	ReadSeed  *int64   `json:"read_seed"`
+	// The codec's three counts. A pointer, so it is null until a decode ran.
+	Report        *store.DecodeReport `json:"report"`
+	ExpiresAt     *time.Time          `json:"expires_at"`
+	DownloadedAt  *time.Time          `json:"downloaded_at"`
+	FailureReason *string             `json:"failure_reason"`
+	CreatedAt     time.Time           `json:"created_at"`
+	FinishedAt    *time.Time          `json:"finished_at"`
 }
 
 // toPackageJSON converts a database package into its API form. The owner and
@@ -314,6 +318,7 @@ func toRecoveryJSON(r store.Recovery) recoveryJSON {
 	return recoveryJSON{
 		ID: r.ID, PackageID: r.PackageID, Status: r.Status, ErrorRate: r.ErrorRate,
 		ReadSeed: r.ReadSeed, FailureReason: r.FailureReason,
+		Report: r.Report, ExpiresAt: r.ExpiresAt, DownloadedAt: r.DownloadedAt,
 		CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
 	}
 }

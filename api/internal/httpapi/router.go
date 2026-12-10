@@ -27,6 +27,8 @@ type PackageStore interface {
 	ListPackages(ctx context.Context, owner string) ([]store.Package, error)
 	GetPackage(ctx context.Context, owner, id string) (store.Package, error)
 	RequestRecovery(ctx context.Context, owner, id string) (store.Recovery, error)
+	RestoredFile(ctx context.Context, owner, id string) (store.RestoredFile, error)
+	FinishDownload(ctx context.Context, recoveryID string) error
 
 	// The lab's side (lab.go).
 	ClaimLabJob(ctx context.Context) (store.LabJob, error)
@@ -101,6 +103,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	packages.GET("/:id", h.get)
 	packages.GET("/:id/design-preview", h.designPreview)
 	packages.POST("/:id/recovery", h.requestRecovery)
+	packages.GET("/:id/download", h.download)
 
 	// The lab's door: another prefix, another token. Every route here is
 	// something the LAB asks for. There is no code anywhere in this module

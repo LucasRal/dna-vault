@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"dna-vault/api/internal/objectstore"
 	"dna-vault/api/internal/store"
 )
 
@@ -47,7 +48,7 @@ func (f *fakeObjects) Put(_ context.Context, key string, body io.Reader) error {
 func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	data, found := f.objects[key]
 	if !found {
-		return nil, errors.New("no such object: " + key)
+		return nil, fmt.Errorf("get object %s: %w", key, objectstore.ErrNotFound)
 	}
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
@@ -74,6 +75,9 @@ type fakeStore struct {
 	needReads     bool // answer like the real store: no complete without reads
 	readInfo      *store.ReadInfo
 	designRefusal error
+
+	downloaded     []string // recovery ids whose file was delivered
+	restoreExpired bool     // the restored file is past its time
 }
 
 func (f *fakeStore) LabJobKind(_ context.Context, jobID string) (string, error) {
@@ -168,6 +172,38 @@ func (f *fakeStore) FailLabJob(_ context.Context, jobID, reason string) error {
 		f.failedReasons = map[string]string{}
 	}
 	f.failedReasons[jobID] = reason
+	return nil
+}
+
+// RestoredFile behaves like the real one: only a restored package has a file
+// to download, and only until it expires.
+func (f *fakeStore) RestoredFile(_ context.Context, owner, id string) (store.RestoredFile, error) {
+	for _, p := range f.packages {
+		if p.Owner != owner || p.ID != id {
+			continue
+		}
+		if p.Status != "restored" {
+			return store.RestoredFile{}, &store.PackageStatusError{Status: p.Status}
+		}
+		if f.restoreExpired {
+			return store.RestoredFile{}, store.ErrRestoreGone
+		}
+		return store.RestoredFile{
+			RecoveryID: "rec-1", Key: "restored/rec-1.bin",
+			FileName: p.FileName, SHA256: p.SHA256, SizeBytes: p.SizeBytes,
+		}, nil
+	}
+	return store.RestoredFile{}, store.ErrNotFound
+}
+
+// FinishDownload records the delivery: the package returns to vaulted.
+func (f *fakeStore) FinishDownload(_ context.Context, recoveryID string) error {
+	f.downloaded = append(f.downloaded, recoveryID)
+	for i := range f.packages {
+		if f.packages[i].Status == "restored" {
+			f.packages[i].Status = "vaulted"
+		}
+	}
 	return nil
 }
 
