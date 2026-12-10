@@ -11,7 +11,10 @@ OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
 test:
 	cd codec && cargo test
-	@for m in $(GO_MODULES); do (cd $$m && go test ./...) || exit 1; done
+	@# The lab has one test that runs the real codec program, which cargo
+	@# just built above. REQUIRE_CODEC makes that test fail, not skip, if the
+	@# program is missing.
+	@for m in $(GO_MODULES); do (cd $$m && REQUIRE_CODEC=1 go test ./...) || exit 1; done
 
 # The tests that need a real PostgreSQL. This starts the one from Compose and
 # points the tests at it; each test creates and drops its own database.

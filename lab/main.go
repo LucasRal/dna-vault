@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"dna-vault/lab/internal/codec"
 	"dna-vault/lab/internal/operator"
 	"dna-vault/lab/internal/platform"
 	"dna-vault/lab/internal/station"
@@ -47,7 +48,10 @@ func run() error {
 		return err
 	}
 	// The waiting list is kept next to the sequences, on the same volume.
-	st, err := station.New(platform.New(cfg.APIURL, cfg.LabToken), v, filepath.Join(cfg.VaultDir, "pending"))
+	// The codec program makes the noisy copy for a read. One minute is far
+	// more than it needs for the largest sequence.
+	reader := codec.Runner{Path: cfg.CodecPath, Timeout: time.Minute}
+	st, err := station.New(platform.New(cfg.APIURL, cfg.LabToken), v, reader, filepath.Join(cfg.VaultDir, "pending"))
 	if err != nil {
 		return err
 	}

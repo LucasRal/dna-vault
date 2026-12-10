@@ -19,6 +19,9 @@
   button { font: inherit; padding: .4rem 1rem; border-radius: 6px; border: 1px solid #1c2430; background: #fff; cursor: pointer; }
   button.approve { background: #1c2430; color: #fff; }
   input[type=text] { font: inherit; padding: .4rem .6rem; border: 1px solid #9aa5b4; border-radius: 6px; min-width: 16rem; }
+  input[type=number] { font: inherit; padding: .4rem .6rem; border: 1px solid #9aa5b4; border-radius: 6px; width: 8rem; }
+  label { display: flex; gap: .4rem; align-items: center; color: #5a6676; }
+  .hint { color: #5a6676; font-size: .9rem; margin: .5rem 0 0; }
   .problem { background: #fdecec; border: 1px solid #e0a3a3; border-radius: 6px; padding: .5rem .75rem; margin: 0 0 1rem; }
   .empty { color: #5a6676; }
   table { border-collapse: collapse; width: 100%; }
@@ -28,7 +31,7 @@
 </head>
 <body>
 <h1>Lab operator</h1>
-<p class="lead">Nothing is written to the vault until you approve it here.</p>
+<p class="lead">Nothing is written to the vault, and nothing is read from it, until you approve it here.</p>
 
 {{/* Everything between double braces is filled in by html/template, and
      ESCAPED for the place it lands in: text, an attribute or a URL. A value
@@ -39,7 +42,7 @@
 {{range .Waiting}}
 <section class="job">
   <dl>
-    <dt>Job</dt><dd>{{.Kind}}</dd>
+    <dt>Job</dt><dd>{{if .IsRead}}Read a sequence back, for a recovery{{else}}Write a sequence to the vault{{end}}</dd>
     <dt>Package</dt><dd><code>{{.PackageID}}</code></dd>
     <dt>Size</dt><dd>{{.StrandCount}} strands</dd>
     <dt>Received</dt><dd>{{.ClaimedAt}}</dd>
@@ -50,6 +53,14 @@
   {{else}}
   <div class="actions">
     <form method="post" action="/jobs/{{.ID}}/approve">
+      {{if .IsRead}}
+      <label>Read errors (%)
+        <input type="number" name="error_rate" value="1" min="0" max="{{.MaxPercent}}" step="0.1" required>
+      </label>
+      <label>Seed
+        <input type="number" name="seed" value="{{.Seed}}" min="0" max="4294967295" step="1" required>
+      </label>
+      {{end}}
       <button class="approve" type="submit">Approve</button>
     </form>
     <form method="post" action="/jobs/{{.ID}}/reject">
@@ -57,6 +68,7 @@
       <button type="submit">Reject</button>
     </form>
   </div>
+  {{if .IsRead}}<p class="hint">The sequence in the vault is not changed: a copy is read with this share of wrong letters. The same seed gives the same read.</p>{{end}}
   {{end}}
 </section>
 {{else}}

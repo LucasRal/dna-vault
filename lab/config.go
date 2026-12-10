@@ -14,6 +14,7 @@ type config struct {
 	LabToken         string        // the lab's bearer token on the platform
 	OperatorPassword string        // the password of the operator page
 	VaultDir         string        // the folder that holds the sequences
+	CodecPath        string        // the codec program; "codec" finds it on the PATH
 	ListenAddr       string        // where the operator page listens
 	PollInterval     time.Duration // how often the lab asks the platform for work
 }
@@ -29,6 +30,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		LabToken:         getenv("LAB_TOKEN"),
 		OperatorPassword: getenv("OPERATOR_PASSWORD"),
 		VaultDir:         valueOr(getenv("VAULT_DIR"), "/vault"),
+		CodecPath:        valueOr(getenv("CODEC_PATH"), "codec"),
 		ListenAddr:       valueOr(getenv("LISTEN_ADDR"), ":8090"),
 	}
 

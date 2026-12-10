@@ -9,9 +9,11 @@ import (
 	"crypto/subtle"
 	_ "embed" // enables the //go:embed line below
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,7 +25,7 @@ import (
 // Desk is what the page needs from the station.
 type Desk interface {
 	Waiting() []station.Waiting
-	Approve(ctx context.Context, jobID string) error
+	Approve(ctx context.Context, jobID string, read station.ReadOptions) error
 	Reject(ctx context.Context, jobID, reason string) error
 }
 
@@ -69,6 +71,9 @@ type waitingRow struct {
 	ClaimedAt           string
 	Busy                bool
 	LastError           string
+	IsRead              bool   // a read job: show the error rate and the seed
+	Seed                uint32 // the suggested seed
+	MaxPercent          float64
 }
 
 type vaultRow struct {
@@ -153,8 +158,57 @@ func (h *handlers) approve(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// r.PathValue reads the {id} placeholder of the route.
-	err := h.desk.Approve(ctx, r.PathValue("id"))
+	jobID := r.PathValue("id")
+
+	// A read job comes with two choices from the form. They are checked
+	// here, on the server: the min and max written in the HTML are a
+	// convenience for the operator, not a protection (curl ignores them).
+	var read station.ReadOptions
+	for _, wait := range h.desk.Waiting() {
+		if wait.Job.ID != jobID || wait.Job.Kind != "read" {
+			continue
+		}
+		var problem string
+		read, problem = readOptions(r, wait.Seed)
+		if problem != "" {
+			h.render(w, http.StatusBadRequest, problem)
+			return
+		}
+	}
+
+	err := h.desk.Approve(ctx, jobID, read)
 	h.afterDecision(w, r, "approve", err)
+}
+
+// readOptions reads the error rate (in percent) and the seed from the form.
+// Left empty, they mean 1% and the seed that was suggested on the page. It
+// returns a message for the operator when a value is not acceptable.
+func readOptions(r *http.Request, suggestedSeed uint32) (station.ReadOptions, string) {
+	maxPercent := station.MaxErrorRate * 100
+
+	percent := 1.0
+	if text := strings.TrimSpace(r.FormValue("error_rate")); text != "" {
+		value, err := strconv.ParseFloat(text, 64)
+		// Written this way round, the test also refuses NaN.
+		if err != nil || !(value >= 0 && value <= maxPercent) {
+			return station.ReadOptions{}, fmt.Sprintf("The error rate must be a number from 0 to %v (percent).", maxPercent)
+		}
+		percent = value
+	}
+
+	seed := suggestedSeed
+	if text := strings.TrimSpace(r.FormValue("seed")); text != "" {
+		// ParseUint with 32 refuses anything that does not fit in 32 bits,
+		// a minus sign included.
+		value, err := strconv.ParseUint(text, 10, 32)
+		if err != nil {
+			return station.ReadOptions{}, "The seed must be a whole number from 0 to 4294967295."
+		}
+		seed = uint32(value)
+	}
+
+	// The form speaks percent; the codec and the platform speak shares of 1.
+	return station.ReadOptions{ErrorRate: percent / 100, Seed: seed}, ""
 }
 
 // reject handles the Reject button.
@@ -207,6 +261,8 @@ func (h *handlers) render(w http.ResponseWriter, status int, problem string) {
 			StrandCount: wait.Job.StrandCount,
 			ClaimedAt:   wait.Job.ClaimedAt.UTC().Format(timeFormat),
 			Busy:        wait.Busy, LastError: wait.LastError,
+			IsRead: wait.Job.Kind == "read", Seed: wait.Seed,
+			MaxPercent: station.MaxErrorRate * 100,
 		})
 	}
 	items, err := h.vault.List()

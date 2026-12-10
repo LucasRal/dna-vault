@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,7 +35,7 @@ var ErrBusy = errors.New("this job is already being processed")
 type Platform interface {
 	Claim(ctx context.Context) (job platform.Job, found bool, err error)
 	Design(ctx context.Context, jobID string) (io.ReadCloser, error)
-	SendReads(ctx context.Context, jobID string, reads io.Reader, size int64) error
+	SendReads(ctx context.Context, jobID string, reads io.Reader, size int64, info *platform.ReadInfo) error
 	Complete(ctx context.Context, jobID string) error
 	Fail(ctx context.Context, jobID, reason string) error
 }
@@ -43,6 +44,25 @@ type Platform interface {
 type Vault interface {
 	Save(packageID string, design io.Reader) (int64, error)
 	Read(packageID string) (reads io.ReadCloser, size int64, err error)
+	Path(packageID string) string
+}
+
+// Codec is what the station needs from the codec program: a noisy copy of a
+// sequence, written to another file.
+type Codec interface {
+	Corrupt(ctx context.Context, in, out string, rate float64, seed uint32) error
+}
+
+// MaxErrorRate is the highest share of wrong letters the operator may ask for
+// in a read: 10%. The codec repairs about 2%; the demo uses 1% (recovered)
+// and 4% (clean failure). Beyond 10% nothing more is learned.
+const MaxErrorRate = 0.10
+
+// ReadOptions is what the operator chooses when approving a read job. It is
+// ignored for a write job.
+type ReadOptions struct {
+	ErrorRate float64 // the share of letters to damage, 0.01 for 1%
+	Seed      uint32  // the seed of the random generator
 }
 
 // Waiting is one job on the operator's list.
@@ -50,6 +70,7 @@ type Waiting struct {
 	Job       platform.Job
 	Busy      bool   // a decision is being carried out right now
 	LastError string // why the last attempt failed, if it did
+	Seed      uint32 // read jobs: a random seed, suggested to the operator
 }
 
 // Station holds the waiting list.
@@ -75,6 +96,7 @@ type Waiting struct {
 type Station struct {
 	platform Platform
 	vault    Vault
+	codec    Codec
 	stateDir string // one small file per waiting job, to survive a restart
 
 	mu      sync.Mutex
@@ -87,11 +109,11 @@ type Station struct {
 // Why keep them on disk: once a job is claimed, the platform never hands it
 // out again. A lab that forgot its waiting list at every restart would leave
 // those packages stuck forever.
-func New(p Platform, v Vault, stateDir string) (*Station, error) {
+func New(p Platform, v Vault, c Codec, stateDir string) (*Station, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("open state folder: %w", err)
 	}
-	s := &Station{platform: p, vault: v, stateDir: stateDir, waiting: map[string]*Waiting{}}
+	s := &Station{platform: p, vault: v, codec: c, stateDir: stateDir, waiting: map[string]*Waiting{}}
 
 	files, err := filepath.Glob(filepath.Join(stateDir, "*.json"))
 	if err != nil {
@@ -107,7 +129,7 @@ func New(p Platform, v Vault, stateDir string) (*Station, error) {
 			slog.Warn("ignoring an unreadable waiting job", "file", file)
 			continue
 		}
-		s.waiting[job.ID] = &Waiting{Job: job}
+		s.waiting[job.ID] = &Waiting{Job: job, Seed: rand.Uint32()}
 	}
 	return s, nil
 }
@@ -177,24 +199,95 @@ func (s *Station) Waiting() []Waiting {
 	return list
 }
 
-// Approve carries out a write job: fetch the design, store it in the vault,
-// read it back and send that read, tell the platform. It is called only by the operator's Approve button.
-func (s *Station) Approve(ctx context.Context, jobID string) error {
+// Approve carries out a job. It is called only by the operator's Approve
+// button.
+//
+// A write job: fetch the design, store it in the vault, read it back and send
+// that read, tell the platform.
+//
+// A read job: make a noisy copy of the stored sequence with the chosen error
+// rate and seed, send it, tell the platform. read is only used for this kind.
+func (s *Station) Approve(ctx context.Context, jobID string, read ReadOptions) error {
 	job, err := s.begin(jobID)
 	if err != nil {
 		return err
 	}
 	// From here the job is marked busy, and the lock is NOT held.
-	err = s.write(ctx, job)
+	switch job.Kind {
+	case "write":
+		err = s.write(ctx, job)
+	case "read":
+		err = s.read(ctx, job, read)
+	default:
+		err = fmt.Errorf("this lab cannot do %q jobs", job.Kind)
+	}
 	s.finish(jobID, err)
 	return err
 }
 
-// write does the slow part of an approval.
-func (s *Station) write(ctx context.Context, job platform.Job) error {
-	if job.Kind != "write" {
-		return fmt.Errorf("this lab cannot do %q jobs yet", job.Kind)
+// read does the slow part of an approved read: a noisy copy of the sequence
+// leaves the lab; the sequence itself stays as it is.
+//
+// In a real lab, reading means sequencing a sample of the DNA, and a
+// sequencing machine gets some letters wrong. Here the "machine" is the codec
+// program's corrupt command: it copies the stored file and replaces the
+// chosen share of letters, using a random generator started from the seed.
+//
+// The vault file is never modified:
+//   - the codec is given it as INPUT only, and writes its output to a
+//     temporary folder outside the vault;
+//   - the file is read-only on disk (see vault.Save), so a mistake here
+//     would be refused by the system and not silently damage the one copy.
+func (s *Station) read(ctx context.Context, job platform.Job, opts ReadOptions) error {
+	// `!(a && b)` instead of `a || b`: it is also true for NaN.
+	if !(opts.ErrorRate >= 0 && opts.ErrorRate <= MaxErrorRate) {
+		return fmt.Errorf("the error rate must be between 0 and %v%%", MaxErrorRate*100)
 	}
+
+	// Is the sequence in the vault at all? Read also checks the package id.
+	stored, _, err := s.vault.Read(job.PackageID)
+	if err != nil {
+		return fmt.Errorf("find the sequence in the vault: %w", err)
+	}
+	stored.Close()
+
+	// A private folder for the noisy copy, removed however this ends.
+	dir, err := os.MkdirTemp("", "read-*")
+	if err != nil {
+		return fmt.Errorf("create temp folder: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	noisy := filepath.Join(dir, "read.fasta")
+
+	if err := s.codec.Corrupt(ctx, s.vault.Path(job.PackageID), noisy, opts.ErrorRate, opts.Seed); err != nil {
+		return fmt.Errorf("read the sequence: %w", err)
+	}
+
+	file, err := os.Open(noisy)
+	if err != nil {
+		return fmt.Errorf("open the read: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("open the read: %w", err)
+	}
+	slog.Info("sequence read", "package", job.PackageID, "error_rate", opts.ErrorRate, "seed", opts.Seed, "bytes", info.Size())
+
+	// The read travels with how it was made, so that the same read can be
+	// produced again later from the rate and the seed.
+	sent := &platform.ReadInfo{ErrorRate: opts.ErrorRate, Seed: opts.Seed}
+	if err := s.platform.SendReads(ctx, job.ID, file, info.Size(), sent); err != nil {
+		return fmt.Errorf("send the read: %w", err)
+	}
+	if err := s.platform.Complete(ctx, job.ID); err != nil {
+		return fmt.Errorf("report to the platform: %w", err)
+	}
+	return nil
+}
+
+// write does the slow part of an approved write.
+func (s *Station) write(ctx context.Context, job platform.Job) error {
 
 	design, err := s.platform.Design(ctx, job.ID)
 	if err != nil {
@@ -218,7 +311,7 @@ func (s *Station) write(ctx context.Context, job platform.Job) error {
 		return fmt.Errorf("read back from the vault: %w", err)
 	}
 	defer reads.Close()
-	if err := s.platform.SendReads(ctx, job.ID, reads, readSize); err != nil {
+	if err := s.platform.SendReads(ctx, job.ID, reads, readSize, nil); err != nil {
 		return fmt.Errorf("send the read-back: %w", err)
 	}
 
@@ -305,7 +398,9 @@ func (s *Station) remember(job platform.Job) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.waiting[job.ID] = &Waiting{Job: job}
+	// The seed is drawn once, when the job arrives, so the operator sees
+	// the same suggestion on every reload of the page.
+	s.waiting[job.ID] = &Waiting{Job: job, Seed: rand.Uint32()}
 	return nil
 }
 

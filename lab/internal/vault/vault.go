@@ -87,6 +87,14 @@ func (v *Vault) Save(id string, design io.Reader) (int64, error) {
 	if err := tmp.Close(); err != nil {
 		return 0, fmt.Errorf("write sequence: %w", err)
 	}
+	// 0o400: readable by the lab's user, writable by nobody. A stored
+	// sequence is never edited in place, and with this mode the system
+	// refuses any program that tries, by mistake, to open it for writing.
+	// (Storing the package again still works: the rename below replaces the
+	// whole file, which is a change to the folder, not to the file.)
+	if err := os.Chmod(tmp.Name(), 0o400); err != nil {
+		return 0, fmt.Errorf("protect sequence: %w", err)
+	}
 	if err := os.Rename(tmp.Name(), v.Path(id)); err != nil {
 		return 0, fmt.Errorf("store sequence: %w", err)
 	}

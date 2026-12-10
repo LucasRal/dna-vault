@@ -24,19 +24,21 @@ const (
 // fakeDesk stands in for the station: a waiting list, and a record of the
 // decisions the page passed on.
 type fakeDesk struct {
-	waiting    []station.Waiting
-	approved   []string
-	rejected   map[string]string
-	approveErr error
+	waiting     []station.Waiting
+	approved    []string
+	readOptions station.ReadOptions // what the last Approve was given
+	rejected    map[string]string
+	approveErr  error
 }
 
 func (f *fakeDesk) Waiting() []station.Waiting { return f.waiting }
 
-func (f *fakeDesk) Approve(_ context.Context, id string) error {
+func (f *fakeDesk) Approve(_ context.Context, id string, read station.ReadOptions) error {
 	if f.approveErr != nil {
 		return f.approveErr
 	}
 	f.approved = append(f.approved, id)
+	f.readOptions = read
 	return nil
 }
 
@@ -249,5 +251,84 @@ func TestHealthNeedsNoPassword(t *testing.T) {
 	h, _ := newPage()
 	if rec := request(h, http.MethodGet, "/healthz", "", nil); rec.Code != http.StatusOK {
 		t.Errorf("status %d, want 200", rec.Code)
+	}
+}
+
+const readJobID = "99999999-9999-4999-8999-999999999999"
+
+// newReadPage is a page with one READ job waiting, with a suggested seed.
+func newReadPage() (http.Handler, *fakeDesk) {
+	desk := &fakeDesk{
+		rejected: map[string]string{},
+		waiting: []station.Waiting{{
+			Job:  platform.Job{ID: readJobID, Kind: "read", PackageID: packageID, StrandCount: 4454},
+			Seed: 271828,
+		}},
+	}
+	return New(desk, fakeVault{}, password), desk
+}
+
+func TestAReadJobShowsTheErrorRateAndTheSeed(t *testing.T) {
+	h, _ := newReadPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		`name="error_rate"`, `value="1"`, `max="10"`, // percent, default 1, at most 10
+		`name="seed"`, `value="271828"`, // the random seed, shown before it is used
+		`action="/jobs/` + readJobID + `/approve"`,
+		`action="/jobs/` + readJobID + `/reject"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %s", want)
+		}
+	}
+	// A write job has nothing to tune.
+	writePage, _ := newPage()
+	if strings.Contains(request(writePage, http.MethodGet, "/", password, nil).Body.String(), `name="error_rate"`) {
+		t.Errorf("a write job shows an error-rate field")
+	}
+}
+
+func TestApprovingAReadPassesTheRateAndTheSeed(t *testing.T) {
+	h, desk := newReadPage()
+
+	rec := request(h, http.MethodPost, "/jobs/"+readJobID+"/approve", password,
+		url.Values{"error_rate": {"4"}, "seed": {"42"}})
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status %d, want 303: %s", rec.Code, rec.Body)
+	}
+	// The form speaks percent; the lab and the codec speak shares of 1.
+	if desk.readOptions.ErrorRate != 0.04 || desk.readOptions.Seed != 42 {
+		t.Errorf("read options = %+v, want rate 0.04 and seed 42", desk.readOptions)
+	}
+
+	// Left empty, the fields mean: 1%, and the seed that was shown.
+	h, desk = newReadPage()
+	request(h, http.MethodPost, "/jobs/"+readJobID+"/approve", password, url.Values{})
+	if desk.readOptions.ErrorRate != 0.01 || desk.readOptions.Seed != 271828 {
+		t.Errorf("defaults = %+v, want rate 0.01 and the suggested seed 271828", desk.readOptions)
+	}
+}
+
+func TestAReadOutsideTheAllowedRangeIsRefused(t *testing.T) {
+	for name, form := range map[string]url.Values{
+		"above 10 percent":  {"error_rate": {"10.5"}, "seed": {"42"}},
+		"negative":          {"error_rate": {"-1"}, "seed": {"42"}},
+		"not a number":      {"error_rate": {"lots"}, "seed": {"42"}},
+		"not finite":        {"error_rate": {"NaN"}, "seed": {"42"}},
+		"seed not a number": {"error_rate": {"1"}, "seed": {"lucky"}},
+		"seed negative":     {"error_rate": {"1"}, "seed": {"-7"}},
+		"seed too large":    {"error_rate": {"1"}, "seed": {"4294967296"}},
+	} {
+		h, desk := newReadPage()
+		rec := request(h, http.MethodPost, "/jobs/"+readJobID+"/approve", password, form)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, rec.Code)
+		}
+		if len(desk.approved) != 0 {
+			t.Errorf("%s: the read was approved anyway", name)
+		}
 	}
 }

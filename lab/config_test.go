@@ -26,6 +26,9 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	if cfg.APIURL != "http://api:8080" || cfg.LabToken != "lab-token" || cfg.OperatorPassword != "operator-secret" {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
+	if cfg.CodecPath != "codec" {
+		t.Errorf("CodecPath = %q, want codec (found on the PATH)", cfg.CodecPath)
+	}
 	if cfg.VaultDir != "/vault" || cfg.ListenAddr != ":8090" || cfg.PollInterval != 3*time.Second {
 		t.Errorf("defaults: vault %q, listen %q, poll %v; want /vault, :8090, 3s", cfg.VaultDir, cfg.ListenAddr, cfg.PollInterval)
 	}

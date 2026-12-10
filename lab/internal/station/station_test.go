@@ -33,8 +33,9 @@ type fakePlatform struct {
 	designErr   error
 	completeErr error
 	readsErr    error
-	reads       map[string]string // job id -> the read-back the lab sent
-	events      []string          // what the lab told the platform, in order
+	readInfo    *platform.ReadInfo // the rate and seed sent with the last read
+	reads       map[string]string  // job id -> the read-back the lab sent
+	events      []string           // what the lab told the platform, in order
 
 	// When set, Design waits on this channel: a way to hold an approval
 	// half-way and see what a second click does.
@@ -68,7 +69,7 @@ func (f *fakePlatform) Design(_ context.Context, id string) (io.ReadCloser, erro
 	return io.NopCloser(bytes.NewReader([]byte(text))), nil
 }
 
-func (f *fakePlatform) SendReads(_ context.Context, id string, reads io.Reader, size int64) error {
+func (f *fakePlatform) SendReads(_ context.Context, id string, reads io.Reader, size int64, info *platform.ReadInfo) error {
 	data, err := io.ReadAll(reads)
 	if err != nil {
 		return err
@@ -85,6 +86,7 @@ func (f *fakePlatform) SendReads(_ context.Context, id string, reads io.Reader, 
 		f.reads = map[string]string{}
 	}
 	f.reads[id] = string(data)
+	f.readInfo = info
 	f.events = append(f.events, "reads")
 	return nil
 }
@@ -133,7 +135,7 @@ func newStation(t *testing.T) (*Station, *fakePlatform, *vault.Vault) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := New(p, v, filepath.Join(t.TempDir(), "pending"))
+	st, err := New(p, v, &fakeCodec{}, filepath.Join(t.TempDir(), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +185,7 @@ func TestTheVaultFileEqualsTheDesign(t *testing.T) {
 	var atComplete []byte
 	p.onComplete = func() { atComplete, _ = os.ReadFile(v.Path(packageID)) }
 
-	if err := st.Approve(context.Background(), jobID); err != nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err != nil {
 		t.Fatalf("Approve failed: %v", err)
 	}
 
@@ -244,7 +246,7 @@ func TestADecisionOnAnUnknownJobIsRefused(t *testing.T) {
 	st, _, _ := newStation(t)
 	const unknown = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 
-	if err := st.Approve(context.Background(), unknown); !errors.Is(err, ErrNotWaiting) {
+	if err := st.Approve(context.Background(), unknown, ReadOptions{}); !errors.Is(err, ErrNotWaiting) {
 		t.Errorf("Approve: err = %v, want ErrNotWaiting", err)
 	}
 	if err := st.Reject(context.Background(), unknown, "no"); !errors.Is(err, ErrNotWaiting) {
@@ -256,7 +258,7 @@ func TestADesignThatCannotBeFetchedWritesNothing(t *testing.T) {
 	st, p, v := newStation(t)
 	p.designErr = errors.New("the platform is down")
 
-	if err := st.Approve(context.Background(), jobID); err == nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err == nil {
 		t.Fatal("Approve succeeded without a design")
 	}
 
@@ -276,7 +278,7 @@ func TestADesignThatCannotBeFetchedWritesNothing(t *testing.T) {
 func TestAReportThatFailsCanBeRetried(t *testing.T) {
 	st, p, v := newStation(t)
 	p.completeErr = errors.New("the platform is down")
-	if err := st.Approve(context.Background(), jobID); err == nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err == nil {
 		t.Fatal("Approve succeeded although the platform was not told")
 	}
 	if len(st.Waiting()) != 1 {
@@ -287,7 +289,7 @@ func TestAReportThatFailsCanBeRetried(t *testing.T) {
 	p.mu.Lock()
 	p.completeErr = nil
 	p.mu.Unlock()
-	if err := st.Approve(context.Background(), jobID); err != nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err != nil {
 		t.Fatalf("second Approve failed: %v", err)
 	}
 
@@ -304,7 +306,7 @@ func TestTwoClicksOnApproveWriteOnce(t *testing.T) {
 	p.holdDesign = make(chan struct{}) // the first approval will stop half-way
 
 	first := make(chan error, 1)
-	go func() { first <- st.Approve(context.Background(), jobID) }()
+	go func() { first <- st.Approve(context.Background(), jobID, ReadOptions{}) }()
 
 	// Wait until the first approval is inside the platform call.
 	deadline := time.After(2 * time.Second)
@@ -320,7 +322,7 @@ func TestTwoClicksOnApproveWriteOnce(t *testing.T) {
 	}
 
 	// The second click, and a reject for good measure, while the first is busy.
-	if err := st.Approve(context.Background(), jobID); !errors.Is(err, ErrBusy) {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); !errors.Is(err, ErrBusy) {
 		t.Errorf("second Approve: err = %v, want ErrBusy", err)
 	}
 	if err := st.Reject(context.Background(), jobID, "too late"); !errors.Is(err, ErrBusy) {
@@ -350,7 +352,7 @@ func TestWaitingJobsSurviveARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := New(p, v, filepath.Join(dir, "pending"))
+	before, err := New(p, v, &fakeCodec{}, filepath.Join(dir, "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +362,7 @@ func TestWaitingJobsSurviveARestart(t *testing.T) {
 
 	// The lab stops and starts again. The platform will not hand the job out
 	// twice, so the lab must remember it by itself.
-	after, err := New(p, v, filepath.Join(dir, "pending"))
+	after, err := New(p, v, &fakeCodec{}, filepath.Join(dir, "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,11 +370,11 @@ func TestWaitingJobsSurviveARestart(t *testing.T) {
 	if waiting := after.Waiting(); len(waiting) != 1 || waiting[0].Job.ID != jobID || waiting[0].Busy {
 		t.Fatalf("after the restart: waiting = %+v, want the job", waiting)
 	}
-	if err := after.Approve(context.Background(), jobID); err != nil {
+	if err := after.Approve(context.Background(), jobID, ReadOptions{}); err != nil {
 		t.Fatalf("Approve after the restart failed: %v", err)
 	}
 	// Decided jobs are forgotten for good.
-	again, err := New(p, v, filepath.Join(dir, "pending"))
+	again, err := New(p, v, &fakeCodec{}, filepath.Join(dir, "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +389,7 @@ func TestRunPollsUntilCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := New(p, v, filepath.Join(t.TempDir(), "pending"))
+	st, err := New(p, v, &fakeCodec{}, filepath.Join(t.TempDir(), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +422,7 @@ func TestRunPollsUntilCancelled(t *testing.T) {
 func TestTheReadBackIsSentBeforeTheJobIsReportedDone(t *testing.T) {
 	st, p, v := newStation(t)
 
-	if err := st.Approve(context.Background(), jobID); err != nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err != nil {
 		t.Fatalf("Approve failed: %v", err)
 	}
 
@@ -442,7 +444,7 @@ func TestWithoutTheReadBackTheJobIsNotReportedDone(t *testing.T) {
 	st, p, v := newStation(t)
 	p.readsErr = errors.New("the platform is down")
 
-	if err := st.Approve(context.Background(), jobID); err == nil {
+	if err := st.Approve(context.Background(), jobID, ReadOptions{}); err == nil {
 		t.Fatal("Approve succeeded although the read-back was not delivered")
 	}
 

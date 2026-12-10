@@ -133,6 +133,9 @@ func TestSendReadsPutsTheTextWithItsLength(t *testing.T) {
 		if r.Method != http.MethodPut || r.URL.Path != "/lab/jobs/j1/reads" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("a write job's read-back carries a query: %q", r.URL.RawQuery)
+		}
 		if got := r.Header.Get("Content-Type"); got != "text/plain" {
 			t.Errorf("Content-Type = %q, want text/plain", got)
 		}
@@ -149,7 +152,22 @@ func TestSendReadsPutsTheTextWithItsLength(t *testing.T) {
 
 	// io.NopCloser hides the reader's type: the client cannot guess the
 	// length and must use the one it is given.
-	err := client.SendReads(context.Background(), "j1", io.NopCloser(strings.NewReader(read)), int64(len(read)))
+	err := client.SendReads(context.Background(), "j1", io.NopCloser(strings.NewReader(read)), int64(len(read)), nil)
+	if err != nil {
+		t.Errorf("SendReads failed: %v", err)
+	}
+}
+
+func TestARecoveryReadCarriesItsRateAndSeed(t *testing.T) {
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("error_rate") != "0.04" || query.Get("seed") != "42" {
+			t.Errorf("query = %q, want error_rate=0.04 and seed=42", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	err := client.SendReads(context.Background(), "j1", strings.NewReader("ACGA"), 4, &ReadInfo{ErrorRate: 0.04, Seed: 42})
 	if err != nil {
 		t.Errorf("SendReads failed: %v", err)
 	}

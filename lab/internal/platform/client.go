@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -90,10 +92,25 @@ func (c *Client) Design(ctx context.Context, jobID string) (io.ReadCloser, error
 	return resp.Body, nil
 }
 
-// SendReads sends what the lab read back from the vault, as FASTA text. size
-// is the number of bytes reads will give.
-func (c *Client) SendReads(ctx context.Context, jobID string, reads io.Reader, size int64) error {
-	resp, err := c.send(ctx, http.MethodPut, "/lab/jobs/"+jobID+"/reads", reads, size, "text/plain")
+// ReadInfo says how the read of a recovery was made.
+type ReadInfo struct {
+	ErrorRate float64 // the share of letters damaged, 0.01 for 1%
+	Seed      uint32  // the seed of the random generator
+}
+
+// SendReads sends what the lab read from the vault, as FASTA text. size is
+// the number of bytes reads will give. info is nil for the read-back of a
+// write job, and says how the read was made for a recovery.
+func (c *Client) SendReads(ctx context.Context, jobID string, reads io.Reader, size int64, info *ReadInfo) error {
+	path := "/lab/jobs/" + jobID + "/reads"
+	if info != nil {
+		// url.Values builds a query string and escapes it properly.
+		query := url.Values{}
+		query.Set("error_rate", strconv.FormatFloat(info.ErrorRate, 'f', -1, 64))
+		query.Set("seed", strconv.FormatUint(uint64(info.Seed), 10))
+		path += "?" + query.Encode()
+	}
+	resp, err := c.send(ctx, http.MethodPut, path, reads, size, "text/plain")
 	if err != nil {
 		return err
 	}

@@ -107,3 +107,30 @@ func TestReadGivesBackWhatWasSaved(t *testing.T) {
 		t.Errorf("Read accepted an id that is not a package id")
 	}
 }
+
+func TestAStoredSequenceIsReadOnly(t *testing.T) {
+	v := open(t)
+	if _, err := v.Save(id, strings.NewReader("ACGT")); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(v.Path(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 0o400: the lab's user may read it; nobody may write it. A program
+	// that opens it for writing by mistake is refused by the system.
+	if mode := info.Mode().Perm(); mode != 0o400 {
+		t.Errorf("mode = %o, want 400 (read-only)", mode)
+	}
+	if file, err := os.OpenFile(v.Path(id), os.O_WRONLY, 0); err == nil {
+		file.Close()
+		t.Errorf("the stored sequence could be opened for writing")
+	}
+
+	// Storing the same package again (a repeated approval) still works: the
+	// file is replaced as a whole, not written into.
+	if _, err := v.Save(id, strings.NewReader("ACGTACGT")); err != nil {
+		t.Errorf("storing again failed: %v", err)
+	}
+}
