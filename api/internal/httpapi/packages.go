@@ -27,6 +27,9 @@ import (
 // mistake would be ours, found at start-up.
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// uuidPattern matches a UUID in its canonical lower-case form only.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // upload handles POST /packages.
 //
 // The order matters: the bytes go to the object store first, and the database
@@ -53,7 +56,35 @@ func (h *handlers) upload(c *gin.Context) {
 		return
 	}
 
-	id := uuid.NewString()
+	// The id is normally chosen here. The browser may choose it instead, so
+	// that it can write the id in the key file and hand that file to the
+	// customer BEFORE sending anything: nobody should end up with an uploaded
+	// file and no key for it.
+	//
+	// An id from outside is checked twice, because the object key below is
+	// built from it:
+	//   - its form: a canonical lower-case UUID and nothing else, so it can
+	//     never be read as a path;
+	//   - its use: an id already taken is refused BEFORE storing anything.
+	//     Otherwise the Put below would overwrite another package's file.
+	id := c.Query("id")
+	if id == "" {
+		id = uuid.NewString()
+	} else {
+		if !uuidPattern.MatchString(id) {
+			writeError(c, http.StatusBadRequest, "bad_request", "The query parameter id must be a lower-case UUID.")
+			return
+		}
+		taken, err := h.deps.Store.PackageIDTaken(ctx, id)
+		if err != nil {
+			internalError(c, "check package id", err)
+			return
+		}
+		if taken {
+			writeError(c, http.StatusConflict, "id_taken", "This package id is already in use. Choose another one.")
+			return
+		}
+	}
 	key := "uploads/" + id
 
 	// A chain of readers. Each one wraps the one before, and nothing is read
@@ -93,6 +124,13 @@ func (h *handlers) upload(c *gin.Context) {
 		SHA256:    actual,
 		UploadKey: key,
 	})
+	if errors.Is(err, store.ErrIDTaken) {
+		// Two uploads with the same id at the same moment, and the other
+		// one won. The object under this key now belongs to that package (or
+		// will be caught by its checksum check): it is NOT ours to delete.
+		writeError(c, http.StatusConflict, "id_taken", "This package id is already in use. Choose another one.")
+		return
+	}
 	if err != nil {
 		// The transaction failed, so no row points at the object: delete it.
 		h.removeObject(ctx, key)

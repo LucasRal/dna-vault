@@ -23,6 +23,7 @@ import (
 // the interface by name. Interfaces are declared by the code that uses them.
 type PackageStore interface {
 	Ping(ctx context.Context) error
+	PackageIDTaken(ctx context.Context, id string) (bool, error)
 	CreatePackage(ctx context.Context, p store.NewPackage) (store.Package, error)
 	ListPackages(ctx context.Context, owner string) ([]store.Package, error)
 	GetPackage(ctx context.Context, owner, id string) (store.Package, error)

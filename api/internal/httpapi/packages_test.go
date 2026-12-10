@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +209,15 @@ func (f *fakeStore) FinishDownload(_ context.Context, recoveryID string) error {
 }
 
 func (f *fakeStore) Ping(context.Context) error { return nil }
+
+func (f *fakeStore) PackageIDTaken(_ context.Context, id string) (bool, error) {
+	for _, p := range f.packages {
+		if p.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func (f *fakeStore) CreatePackage(_ context.Context, p store.NewPackage) (store.Package, error) {
 	if f.createErr != nil {
@@ -650,5 +660,71 @@ func TestDesignPreviewBeforeEncodingAndAfterThePurge(t *testing.T) {
 				t.Errorf("error code = %q, want %q", code, tc.wantCode)
 			}
 		})
+	}
+}
+
+// uploadWithID sends POST /packages with an id chosen by the caller.
+func uploadWithID(h http.Handler, body []byte, id string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/packages?file_name=a.enc&id="+id, bytes.NewReader(body))
+	req.Header.Set("X-Content-SHA256", sha256Hex(body))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestUploadAcceptsAnIDChosenByTheBrowser(t *testing.T) {
+	h, st, objects := testServer()
+	const id = "3f2b8c1e-5d4a-4f6b-9c7d-8e9f0a1b2c3d"
+	body := []byte("encrypted bytes")
+
+	rec := uploadWithID(h, body, id)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", rec.Code, rec.Body)
+	}
+	// The browser wrote this id in the key file BEFORE uploading; the
+	// package must carry exactly that id.
+	if len(st.created) != 1 || st.created[0].ID != id {
+		t.Fatalf("created = %+v, want the package with the browser's id", st.created)
+	}
+	if string(objects.objects["uploads/"+id]) != string(body) {
+		t.Errorf("the bytes are not stored under the browser's id")
+	}
+}
+
+func TestUploadRefusesAnIDThatIsNotAUUID(t *testing.T) {
+	h, st, objects := testServer()
+
+	for _, id := range []string{"abc", "../../etc/passwd", "3F2B8C1E-5D4A-4F6B-9C7D-8E9F0A1B2C3D"} {
+		rec := uploadWithID(h, []byte("x"), url.QueryEscape(id))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("id %q: status = %d, want 400", id, rec.Code)
+		}
+	}
+	if len(st.created) != 0 || len(objects.objects) != 0 {
+		t.Errorf("a refused upload left something behind")
+	}
+}
+
+func TestUploadRefusesAnIDAlreadyInUseAndTouchesNothing(t *testing.T) {
+	h, st, objects := testServer()
+	const id = "3f2b8c1e-5d4a-4f6b-9c7d-8e9f0a1b2c3d"
+	if rec := uploadWithID(h, []byte("the first file"), id); rec.Code != http.StatusCreated {
+		t.Fatalf("first upload: %d", rec.Code)
+	}
+
+	rec := uploadWithID(h, []byte("another file, same id"), id)
+
+	if rec.Code != http.StatusConflict || errorCode(t, rec) != "id_taken" {
+		t.Fatalf("status = %d, want 409 id_taken: %s", rec.Code, rec.Body)
+	}
+	// The object key is built from the id: the first package's file must
+	// not have been overwritten, nor deleted while refusing the second.
+	if string(objects.objects["uploads/"+id]) != "the first file" {
+		t.Errorf("the first package's file is now %q", objects.objects["uploads/"+id])
+	}
+	if len(st.created) != 1 {
+		t.Errorf("%d packages created, want 1", len(st.created))
 	}
 }

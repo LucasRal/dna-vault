@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -20,6 +21,9 @@ import (
 // GO: an error declared once as a variable is a "sentinel". Callers recognise
 // it with errors.Is(err, store.ErrNotFound).
 var ErrNotFound = errors.New("not found")
+
+// ErrIDTaken is returned by CreatePackage when the id is already in use.
+var ErrIDTaken = errors.New("the package id is already in use")
 
 // Package is one row of the packages table, plus its most recent recovery.
 //
@@ -145,6 +149,12 @@ func (s *Store) CreatePackage(ctx context.Context, p NewPackage) (Package, error
 		INSERT INTO packages (id, owner, file_name, size_bytes, sha256, upload_key)
 		VALUES ($1, $2, $3, $4, $5, $6)`,
 		p.ID, p.Owner, p.FileName, p.SizeBytes, p.SHA256, p.UploadKey)
+	// 23505 is PostgreSQL's code for "unique violation": here, the primary
+	// key. *pgconn.PgError is pgx's type for an error sent by the database.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return Package{}, ErrIDTaken
+	}
 	if err != nil {
 		return Package{}, fmt.Errorf("insert package: %w", err)
 	}
@@ -184,6 +194,17 @@ func (s *Store) CreatePackage(ctx context.Context, p NewPackage) (Package, error
 		return Package{}, fmt.Errorf("commit: %w", err)
 	}
 	return pkg, nil
+}
+
+// PackageIDTaken reports whether any package, of any owner, has this id.
+// Unlike GetPackage it is not scoped to an owner: an id is taken for everyone.
+func (s *Store) PackageIDTaken(ctx context.Context, id string) (bool, error) {
+	var taken bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM packages WHERE id = $1)`, id).Scan(&taken)
+	if err != nil {
+		return false, fmt.Errorf("check package id: %w", err)
+	}
+	return taken, nil
 }
 
 // ListPackages returns the packages of one owner, newest first.

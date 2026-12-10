@@ -79,6 +79,17 @@ paths:
             minLength: 1
             maxLength: 255
           example: report.pdf.enc
+        - name: id
+          in: query
+          required: false
+          description: |
+            The id of the new package, chosen by the caller: a random UUID in
+            lower case. It lets the browser write the id in the key file and
+            hand that file to the customer before uploading. Omit it and the
+            platform chooses the id.
+          schema:
+            type: string
+            format: uuid
         - $ref: "#/components/parameters/ContentSha256"
       requestBody:
         required: true
@@ -104,6 +115,16 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The `id` given is already in use (code `id_taken`). Nothing was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: id_taken
+                  message: This package id is already in use. Choose another one.
         "413":
           $ref: "#/components/responses/TooLarge"
         "422":
@@ -744,6 +765,7 @@ components:
                 - invalid_status
                 - design_purged
                 - restore_gone
+                - id_taken
                 - too_large
                 - checksum_mismatch
                 - internal

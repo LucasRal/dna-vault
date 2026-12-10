@@ -234,3 +234,25 @@ func TestMigrationsCanRunTwice(t *testing.T) {
 		t.Errorf("running the migrations a second time failed: %v", err)
 	}
 }
+
+func TestAPackageIDCanBeUsedOnlyOnce(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	p := newPackage("demo", "a.enc")
+
+	if taken, err := st.PackageIDTaken(ctx, p.ID); err != nil || taken {
+		t.Fatalf("PackageIDTaken before = %v, %v; want false", taken, err)
+	}
+	if _, err := st.CreatePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := st.PackageIDTaken(ctx, p.ID); err != nil || !taken {
+		t.Fatalf("PackageIDTaken after = %v, %v; want true", taken, err)
+	}
+	// Whoever asks: an id in use is in use, even by another owner.
+	again := newPackage("someone-else", "b.enc")
+	again.ID = p.ID
+	if _, err := st.CreatePackage(ctx, again); !errors.Is(err, ErrIDTaken) {
+		t.Errorf("a second package with the same id gave %v, want ErrIDTaken", err)
+	}
+}
