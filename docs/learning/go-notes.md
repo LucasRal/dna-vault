@@ -616,3 +616,89 @@ The operator types the error rate in percent. Three habits from that handler:
 that does not fit in 32 bits, a minus sign included.
 
 First seen: `readOptions` in `lab/internal/operator/operator.go`.
+
+## How rule 5 is enforced at each step
+
+Rule 5: a failed decode is a failure; corrupted data is never delivered. No
+single check carries it. Each step refuses, on its own, to pass on bytes it is
+not sure of, so a wrong byte would have to get past all of them.
+
+| Step | Where | What it refuses |
+| --- | --- | --- |
+| 1. Repair | codec, `repair_with_report` | One block beyond repair: an error, and no bytes at all, even from the good blocks |
+| 2. Embedded checksum | codec, `unwrap_payload` | Repaired bytes whose SHA-256 differs from the one stored in the sequence |
+| 3. No output file | codec, `main.rs` | On any error the output file is never written; the exit code is 1 |
+| 4. Upload's checksum | worker, `decode` | Output whose SHA-256 differs from the one the browser sent at upload |
+| 5. Nothing stored | worker, `decode` | On a failure there is no `Put`: no partial file ever exists on the platform |
+| 6. Database | `recovery_requests` constraint | A file pointer on a request that is not `restored` |
+| 7. Status gate | API, `RestoredFile` | A download in any status but `restored` |
+| 8. Check, then send | API, `download` | A stored copy that no longer hashes to the upload's checksum |
+| 9. In the browser | portal (block D5) | Bytes that the key does not authenticate |
+
+Three ideas run through the table:
+
+- **Two independent checksums.** Step 2 uses a checksum that went through the
+  codec; step 4 uses one that never did. A codec that is wrong in a consistent
+  way passes the first and fails the second.
+- **Binary outcomes.** Every step returns either the exact bytes or an error.
+  There is no "mostly recovered" value to hand on, so there is nothing to
+  deliver by mistake.
+- **Failure still tells you something.** The report (blocks, corrected bytes,
+  failed blocks) travels on the failure path too. It holds three counts and
+  never a byte of the file.
+
+A failed recovery does not fail the package. The read was bad; the DNA is what
+it was. The package returns to `vaulted` and can be requested again.
+
+First seen: the comment on `decode` in `api/internal/worker/decode.go`, and
+`download` in `api/internal/httpapi/download.go` (lesson 4.2).
+
+## Struct tags and JSON
+
+```go
+type DecodeReport struct {
+	Blocks         int `json:"blocks"`
+	CorrectedBytes int `json:"corrected_bytes"`
+	FailedBlocks   int `json:"failed_blocks"`
+}
+```
+
+The text in backquotes is a tag. `encoding/json` reads it to name each field:
+`json.Marshal` writes the struct as JSON, `json.Unmarshal` fills it from JSON.
+Without a tag the key would be the Go name, `CorrectedBytes`.
+
+It is the same idea as serde's derive in Rust, with one difference: Go reads
+the tags while the program runs (reflection), Rust writes the code at compile
+time. A typo in a Go tag is not a compile error; a test catches it.
+
+A pointer field (`*DecodeReport`) becomes `null` in JSON when it is nil, which
+is how "no report yet" is written.
+
+Two struct types with the same fields convert into each other with
+`store.DecodeReport(report)`. The codec package and the store package each
+have their own type and neither imports the other.
+
+First seen: `DecodeReport` in `api/internal/store/decode.go`.
+
+## Delete after delivery, and a deadline for what nobody collects
+
+A restored file is the customer's data. It exists on the platform for as short
+a time as possible, and two things end it:
+
+- **The download.** The handler sends the bytes, then deletes the copy, then
+  records it. A missing object counts as deleted, so two downloads at the same
+  moment do not trip over each other.
+- **The deadline (`RESTORE_TTL`, 1 hour by default).** The end date is written
+  when the file is restored. On every tick the worker lists the files past
+  their date, deletes each one, and only then records it.
+
+The order "delete, then record" is the same as in the purge: the database must
+never say "gone" about something that is still there. If the delete fails, the
+row still points at the file and the next tick tries again.
+
+The clean-up after a response uses `context.WithoutCancel`: the request's
+context ends when the customer's connection closes, and the delete must not be
+cancelled with it.
+
+First seen: `download` in `api/internal/httpapi/download.go`, `cleanUp` in
+`api/internal/worker/decode.go`.

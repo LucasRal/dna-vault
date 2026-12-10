@@ -19,6 +19,9 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 - The codec is a command-line program (pure computation, no network). A Go
   worker (`api/cmd/worker`, same module as the API) claims jobs from
   PostgreSQL and runs it.
+- A recovered file waits on the platform only until it is downloaded once, or
+  for `RESTORE_TTL` (1 hour by default); then the copy is deleted and the
+  package is `vaulted` again.
 - Every arrow into the lab starts from the lab: it pulls its jobs from the API.
   The API holds no address for the lab; `api/internal/config/rule2_test.go`
   fails if one appears. The lab (`lab/`, its own Go module, standard library

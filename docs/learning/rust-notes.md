@@ -385,3 +385,63 @@ only a programming error can cause that; the command line checks the user's
 value first and reports it properly.
 
 First seen: `assert!` in `corrupt`, `parse_rate` in `codec/src/main.rs`.
+
+## serde: derive a data format
+
+serde turns Rust values into data formats and back (SERialize, DEserialize).
+It comes in two parts, and that split is the whole idea:
+
+| Part | Crate | Knows about |
+| --- | --- | --- |
+| The data model | `serde` | Rust types: structs, enums, lists, numbers |
+| One format | `serde_json` (or `toml`, `serde_yaml`...) | Braces, quotes and commas |
+
+A type opts in with a derive:
+
+```rust
+#[derive(Serialize, Deserialize)]
+pub struct Report {
+    pub blocks: usize,
+    pub corrected_bytes: usize,
+    pub failed_blocks: usize,
+}
+
+let text = serde_json::to_string(&report)?;      // {"blocks":524,...}
+let back: Report = serde_json::from_str(&text)?; // the same Report
+```
+
+What the derive does:
+
+- It runs at compile time and writes the code that walks the struct field by
+  field. Nothing is inspected while the program runs, so it is as fast as code
+  written by hand.
+- The field names become the JSON keys. An attribute changes one:
+  `#[serde(rename = "failedBlocks")]`.
+- The struct says nothing about JSON. The same derive gives TOML or YAML with
+  another format crate.
+- A field whose type cannot be serialized is a compile error.
+
+In `Cargo.toml` the derive is a feature to switch on:
+`serde = { version = "1", features = ["derive"] }`.
+
+`from_str::<Report>(...)` is the "turbofish": it tells a generic function which
+type to produce when the compiler cannot work it out from the context.
+
+First seen: `Report` in `codec/src/ecc.rs`, written by `decode --report` in
+`codec/src/main.rs` (lesson 4.2).
+
+## Returning a result and a report together
+
+`repair_with_report` returns a pair: `(Result<Vec<u8>, CodecError>, Report)`.
+The report is filled whether the result is `Ok` or `Err`, which a `Result`
+alone cannot express (its `Err` side would have to carry the report too).
+
+Two small tools appear with it:
+
+- `match` instead of `?` when an error must be counted and the loop must go
+  on. `?` returns at once; here a failed block adds one to `failed_blocks`.
+- `result.and_then(f)`: run `f` only if the result is `Ok`, and pass an `Err`
+  through unchanged. It chains steps without leaving the function.
+
+First seen: `repair_with_report` in `codec/src/ecc.rs`, `decode_with_report` in
+`codec/src/lib.rs`.
