@@ -1,5 +1,5 @@
-// Command worker is the codec worker: it claims encode jobs from the database
-// and runs the Rust codec on them. It shares the database and object store
+// Command worker is the codec worker: it claims encode, verify and decode
+// jobs from the database and runs the Rust codec on them. It shares the database and object store
 // code with the API (same Go module), but it is a separate program in a
 // separate container.
 package main
@@ -68,6 +68,7 @@ func run() error {
 		// Download, codec run and upload together get a little more than
 		// the codec alone.
 		JobTimeout: cfg.CodecTimeout + time.Minute,
+		RestoreTTL: cfg.RestoreTTL,
 	}
 	return w.Run(ctx)
 }

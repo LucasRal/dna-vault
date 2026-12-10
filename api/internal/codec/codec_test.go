@@ -83,3 +83,52 @@ func TestAMissingProgramIsNotACodecFailure(t *testing.T) {
 		t.Errorf("err = %v, want an ordinary error, not a *codec.Error", err)
 	}
 }
+
+func TestDecodeWithReportReadsTheReportOnSuccess(t *testing.T) {
+	// The script checks its arguments, copies input to output and writes a
+	// report where --report says.
+	runner := Runner{Path: script(t, `[ "$1" = decode ] && [ "$4" = --report ] || exit 9
+cp "$2" "$3"; echo '{"blocks":524,"corrected_bytes":5120,"failed_blocks":0}' > "$5"`), Timeout: 5 * time.Second}
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.fasta"), filepath.Join(dir, "out.bin")
+	if err := os.WriteFile(in, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := runner.DecodeWithReport(context.Background(), in, out)
+
+	if err != nil {
+		t.Fatalf("DecodeWithReport failed: %v", err)
+	}
+	if report == nil || *report != (Report{Blocks: 524, CorrectedBytes: 5120, FailedBlocks: 0}) {
+		t.Errorf("report = %+v", report)
+	}
+}
+
+func TestDecodeWithReportReadsTheReportOnFailureToo(t *testing.T) {
+	runner := Runner{Path: script(t, `echo '{"blocks":524,"corrected_bytes":1310,"failed_blocks":446}' > "$5"
+echo "codec: error: too many errors" >&2; exit 1`), Timeout: 5 * time.Second}
+	dir := t.TempDir()
+
+	report, err := runner.DecodeWithReport(context.Background(), filepath.Join(dir, "in"), filepath.Join(dir, "out"))
+
+	var codecErr *Error
+	if !errors.As(err, &codecErr) || codecErr.ExitCode != 1 {
+		t.Fatalf("error = %v, want a codec error with exit code 1", err)
+	}
+	if report == nil || report.FailedBlocks != 446 {
+		t.Errorf("report = %+v, want the report of the failed decode", report)
+	}
+}
+
+func TestDecodeWithReportToleratesAMissingReport(t *testing.T) {
+	runner := Runner{Path: script(t, `echo "codec: error: not a FASTA file" >&2; exit 1`), Timeout: 5 * time.Second}
+	dir := t.TempDir()
+
+	report, err := runner.DecodeWithReport(context.Background(), filepath.Join(dir, "in"), filepath.Join(dir, "out"))
+
+	var codecErr *Error
+	if !errors.As(err, &codecErr) || report != nil {
+		t.Errorf("report = %+v, error = %v; want no report and the codec error", report, err)
+	}
+}

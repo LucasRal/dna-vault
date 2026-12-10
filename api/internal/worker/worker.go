@@ -19,10 +19,10 @@ import (
 	"dna-vault/api/internal/store"
 )
 
-// kinds are the jobs this worker takes: encode (file to design) and verify
-// (check the lab's read-back, then purge). Decode arrives with recovery. The
-// lab's kinds (write, read) are never listed here.
-var kinds = []string{"encode", "verify"}
+// kinds are the jobs this worker takes: encode (file to design), verify
+// (check the lab's read-back, then purge) and decode (a recovery's noisy read
+// back to the file). The lab's kinds (write, read) are never listed here.
+var kinds = []string{"encode", "verify", "decode"}
 
 // JobStore is what the worker needs from the database.
 type JobStore interface {
@@ -33,6 +33,13 @@ type JobStore interface {
 	CompleteVerify(ctx context.Context, r store.VerifyResult) error
 	FailVerify(ctx context.Context, f store.VerifyFailure) error
 	RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter time.Duration, maxAttempts int) (requeued, failed int, err error)
+
+	CompleteDecode(ctx context.Context, r store.DecodeResult) error
+	FailDecode(ctx context.Context, f store.DecodeFailure) error
+	FinishedReads(ctx context.Context) ([]string, error)
+	ForgetReads(ctx context.Context, key string) error
+	ExpiredRestores(ctx context.Context) ([]store.ExpiredRestore, error)
+	ExpireRestore(ctx context.Context, recoveryID string) error
 }
 
 // ObjectStore is what the worker needs from the object store.
@@ -46,6 +53,7 @@ type ObjectStore interface {
 type Codec interface {
 	Encode(ctx context.Context, in, out string) error
 	Decode(ctx context.Context, in, out string) error
+	DecodeWithReport(ctx context.Context, in, out string) (*codec.Report, error)
 }
 
 // Worker holds the worker's dependencies and settings.
@@ -60,6 +68,7 @@ type Worker struct {
 	StaleAfter  time.Duration // a claim older than this is considered abandoned
 	MaxAttempts int           // a job claimed this many times and abandoned fails
 	JobTimeout  time.Duration // the longest one job may take, start to finish
+	RestoreTTL  time.Duration // how long a restored file waits to be downloaded
 }
 
 // Run looks for work on a timer until ctx is cancelled, then returns nil.
@@ -96,6 +105,9 @@ func (w *Worker) tick(ctx context.Context) {
 	} else if requeued > 0 || failed > 0 {
 		slog.Warn("stale jobs handled", "requeued", requeued, "failed", failed)
 	}
+
+	// Reads that are no longer needed, restored files nobody came for.
+	w.cleanUp(ctx)
 
 	// ctx.Err() is nil until the context is cancelled. Checking it between
 	// jobs means: finish the one in hand, but do not start another.
@@ -145,6 +157,8 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		err = w.encode(jobCtx, job)
 	case "verify":
 		err = w.verify(jobCtx, job)
+	case "decode":
+		err = w.decode(jobCtx, job)
 	default:
 		err = fmt.Errorf("no code for %q jobs", job.Kind)
 	}

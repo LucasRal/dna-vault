@@ -31,6 +31,48 @@ type fakeJobs struct {
 	verifyFailed  []store.VerifyFailure
 	events        *[]string // a shared log of what happened, in order
 	markVerifyErr error
+
+	// Decode jobs and their clean-up.
+	restored          []store.DecodeResult
+	decodeFailed      []store.DecodeFailure
+	completeDecodeErr error
+	finishedReads     []string               // reads whose recovery is over
+	expired           []store.ExpiredRestore // restored files past their time
+}
+
+func (f *fakeJobs) CompleteDecode(_ context.Context, r store.DecodeResult) error {
+	if f.completeDecodeErr != nil {
+		return f.completeDecodeErr
+	}
+	f.restored = append(f.restored, r)
+	f.finishedReads = append(f.finishedReads, "reads/job-read-1.fasta")
+	f.log("restored")
+	return nil
+}
+
+func (f *fakeJobs) FailDecode(_ context.Context, r store.DecodeFailure) error {
+	f.decodeFailed = append(f.decodeFailed, r)
+	f.finishedReads = append(f.finishedReads, "reads/job-read-1.fasta")
+	return nil
+}
+
+func (f *fakeJobs) FinishedReads(context.Context) ([]string, error) {
+	return f.finishedReads, nil
+}
+
+func (f *fakeJobs) ForgetReads(_ context.Context, key string) error {
+	f.finishedReads = nil
+	return nil
+}
+
+func (f *fakeJobs) ExpiredRestores(context.Context) ([]store.ExpiredRestore, error) {
+	return f.expired, nil
+}
+
+func (f *fakeJobs) ExpireRestore(_ context.Context, recoveryID string) error {
+	f.expired = nil
+	f.log("expired " + recoveryID)
+	return nil
 }
 
 func (f *fakeJobs) log(event string) {
@@ -94,6 +136,7 @@ type fakeObjects struct {
 	getErr  error
 
 	gets       int       // how many objects were opened
+	puts       []string  // every key Put was called with, in order
 	deletes    []string  // every key Delete was called with, in order
 	failDelete int       // when 2, the 2nd Delete call fails (0: never)
 	events     *[]string // a shared log of what happened, in order
@@ -140,6 +183,7 @@ func (f *fakeObjects) Put(_ context.Context, key string, body io.Reader) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.objects[key] = data
+	f.puts = append(f.puts, key)
 	return nil
 }
 
@@ -167,6 +211,11 @@ type fakeCodec struct {
 
 	decodes   int    // how many times Decode ran
 	decodesTo []byte // what Decode writes as the recovered file
+	report    *codec.Report
+}
+
+func (f *fakeCodec) DecodeWithReport(ctx context.Context, in, out string) (*codec.Report, error) {
+	return f.report, f.Decode(ctx, in, out)
 }
 
 func (f *fakeCodec) Decode(_ context.Context, in, out string) error {

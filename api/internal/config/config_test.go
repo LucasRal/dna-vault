@@ -104,6 +104,9 @@ func TestLoadWorkerAppliesDefaults(t *testing.T) {
 	if cfg.PollInterval != time.Second || cfg.StaleAfter != 5*time.Minute || cfg.CodecTimeout != 2*time.Minute {
 		t.Errorf("defaults: poll %v, stale %v, codec timeout %v; want 1s, 5m, 2m", cfg.PollInterval, cfg.StaleAfter, cfg.CodecTimeout)
 	}
+	if cfg.RestoreTTL != time.Hour {
+		t.Errorf("default RESTORE_TTL = %v, want 1h", cfg.RestoreTTL)
+	}
 	if cfg.MaxAttempts != 3 || cfg.CodecPath != "codec" || cfg.WorkerName == "" {
 		t.Errorf("defaults: attempts %d, codec %q, name %q", cfg.MaxAttempts, cfg.CodecPath, cfg.WorkerName)
 	}
@@ -116,10 +119,14 @@ func TestLoadWorkerReadsDurations(t *testing.T) {
 	env := workerEnv()
 	env["STALE_AFTER"] = "90s"
 	env["POLL_INTERVAL"] = "250ms"
+	env["RESTORE_TTL"] = "15m"
 
 	cfg, err := LoadWorker(lookup(env))
 	if err != nil {
 		t.Fatalf("LoadWorker failed: %v", err)
+	}
+	if cfg.RestoreTTL != 15*time.Minute {
+		t.Errorf("RESTORE_TTL = %v, want 15m", cfg.RestoreTTL)
 	}
 	if cfg.StaleAfter != 90*time.Second || cfg.PollInterval != 250*time.Millisecond {
 		t.Errorf("stale %v, poll %v; want 1m30s, 250ms", cfg.StaleAfter, cfg.PollInterval)

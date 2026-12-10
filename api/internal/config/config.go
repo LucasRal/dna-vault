@@ -104,6 +104,7 @@ type WorkerConfig struct {
 	CodecTimeout time.Duration // the longest one codec run may take
 	PollInterval time.Duration // how often to look for work
 	StaleAfter   time.Duration // a claim older than this is abandoned
+	RestoreTTL   time.Duration // how long a restored file waits to be downloaded
 	MaxAttempts  int           // a job abandoned this many times fails
 	WorkerName   string        // written on claimed jobs
 }
@@ -150,6 +151,7 @@ func LoadWorker(getenv func(string) string) (WorkerConfig, error) {
 		{"CODEC_TIMEOUT", "2m", &cfg.CodecTimeout},
 		{"POLL_INTERVAL", "1s", &cfg.PollInterval},
 		{"STALE_AFTER", "5m", &cfg.StaleAfter},
+		{"RESTORE_TTL", "1h", &cfg.RestoreTTL},
 	}
 	for _, d := range durations {
 		value, err := time.ParseDuration(valueOr(getenv(d.name), d.fallback))

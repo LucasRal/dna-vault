@@ -6,8 +6,10 @@ package codec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -50,6 +52,38 @@ func (r Runner) Encode(ctx context.Context, in, out string) error {
 // exits with an error and writes no output file.
 func (r Runner) Decode(ctx context.Context, in, out string) error {
 	return r.run(ctx, "decode", in, out)
+}
+
+// Report is what the codec says about a decode, read from the JSON file that
+// `codec decode --report` writes: three counts, never a byte of the file.
+type Report struct {
+	Blocks         int `json:"blocks"`          // blocks of 255 bytes in the sequence
+	CorrectedBytes int `json:"corrected_bytes"` // wrong bytes found and corrected
+	FailedBlocks   int `json:"failed_blocks"`   // blocks beyond repair
+}
+
+// DecodeWithReport runs `codec decode <in> <out> --report <file>` and returns
+// the report next to the usual error.
+//
+// The codec writes its report on success AND on failure, so a *Error can come
+// with a report: that is how a failed recovery can say "446 of 524 blocks
+// could not be repaired". The report is nil if the codec wrote none (it did
+// not get that far, or did not run).
+func (r Runner) DecodeWithReport(ctx context.Context, in, out string) (*Report, error) {
+	reportPath := out + ".report.json"
+	runErr := r.run(ctx, "decode", in, out, "--report", reportPath)
+
+	// The report is extra information: if it cannot be read, the outcome of
+	// the decode (runErr) still stands on its own.
+	text, err := os.ReadFile(reportPath)
+	if err != nil {
+		return nil, runErr
+	}
+	var report Report
+	if err := json.Unmarshal(text, &report); err != nil {
+		return nil, runErr
+	}
+	return &report, runErr
 }
 
 // run starts the program with the given arguments and waits for it.
