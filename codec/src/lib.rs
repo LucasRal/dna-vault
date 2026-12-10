@@ -14,6 +14,7 @@ pub mod header;
 pub mod noise;
 pub mod strands;
 
+pub use ecc::Report;
 use header::{HEADER_LEN, Header, sha256_of};
 
 /// One DNA letter. Each letter carries 2 bits: 00 = A, 01 = C, 10 = G, 11 = T.
@@ -262,13 +263,33 @@ pub fn encode(data: &[u8]) -> String {
 /// the SHA-256 match the header. Otherwise it returns an error and no data at
 /// all, never a partial or wrong result (rule 5).
 pub fn decode(fasta: &str) -> Result<Vec<u8>, CodecError> {
-    // Four steps that can each fail, each ending with `?`: on an error,
-    // `decode` stops and returns that error to its caller. All four functions
-    // use the same error type, `CodecError`, so `?` passes it on unchanged.
-    let letters = strands::parse_fasta(fasta)?;
-    let coded = bases_to_bytes(&letters)?;
-    let payload = ecc::repair(&coded)?;
-    let header = Header::from_bytes(&payload)?;
+    decode_with_report(fasta).0
+}
+
+/// Like `decode`, and also returns the `Report` of the repair. The report is
+/// filled whether decoding succeeded or not. It is all zeros if the text was
+/// refused before the repair started (a malformed FASTA, for example).
+pub fn decode_with_report(fasta: &str) -> (Result<Vec<u8>, CodecError>, Report) {
+    // The steps before the repair. A closure called on the spot, so that `?`
+    // can be used inside it: `?` returns from the closure, not from
+    // `decode_with_report`, and we get one Result for the two steps.
+    let coded = (|| bases_to_bytes(&strands::parse_fasta(fasta)?))();
+    let coded = match coded {
+        Ok(coded) => coded,
+        Err(error) => return (Err(error), Report::default()),
+    };
+
+    let (payload, report) = ecc::repair_with_report(&coded);
+
+    // The steps after the repair keep the report whatever happens to them.
+    // `and_then` runs the function only if the repair gave bytes.
+    (payload.and_then(|payload| unwrap_payload(&payload)), report)
+}
+
+/// Takes the repaired bytes (header, data, padding) and returns the data,
+/// after checking its length and its SHA-256 against the header.
+fn unwrap_payload(payload: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let header = Header::from_bytes(payload)?;
 
     // After the header come the data, then the zeros that filled the last
     // block. The header says how many bytes are really data.

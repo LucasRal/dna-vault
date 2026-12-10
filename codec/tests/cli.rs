@@ -252,3 +252,114 @@ fn corrupt_rejects_a_rate_outside_0_to_1() {
     assert!(!corrupt.status.success());
     assert!(!noisy.exists());
 }
+
+/// Encodes 20,000 bytes, damages the design at `rate` with seed 42, and runs
+/// `decode --report`. Returns the folder, the original data and the output of
+/// the decode command.
+fn decode_with_report_at(name: &str, rate: &str) -> (PathBuf, Vec<u8>, std::process::Output) {
+    let dir = work_dir(name);
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    let noisy = dir.join("noisy.fasta");
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&original, &data).unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+    codec(&[
+        "corrupt",
+        fasta.to_str().unwrap(),
+        noisy.to_str().unwrap(),
+        "--rate",
+        rate,
+        "--seed",
+        "42",
+    ]);
+
+    let decode = codec(&[
+        "decode",
+        noisy.to_str().unwrap(),
+        dir.join("restored.bin").to_str().unwrap(),
+        "--report",
+        dir.join("report.json").to_str().unwrap(),
+    ]);
+    (dir, data, decode)
+}
+
+/// Reads the report file back into the codec's own `Report` type.
+fn read_report(dir: &std::path::Path) -> codec::Report {
+    let text = fs::read_to_string(dir.join("report.json")).expect("the report file exists");
+    serde_json::from_str(&text).expect("the report is valid JSON with the three fields")
+}
+
+#[test]
+fn a_successful_decode_writes_a_report_of_what_it_corrected() {
+    let (dir, data, decode) = decode_with_report_at("cli_report_success", "0.01");
+
+    assert!(decode.status.success(), "decode failed: {decode:?}");
+    assert_eq!(fs::read(dir.join("restored.bin")).unwrap(), data);
+
+    let report = read_report(&dir);
+    // 20,000 bytes + 41 of header = 20,041 bytes = 105 blocks of 191.
+    assert_eq!(report.blocks, 105);
+    assert_eq!(report.failed_blocks, 0);
+    // At 1% of letters, about 4% of the 26,775 coded bytes are wrong.
+    assert!(
+        (700..1500).contains(&report.corrected_bytes),
+        "corrected {} bytes",
+        report.corrected_bytes
+    );
+}
+
+#[test]
+fn a_failed_decode_writes_a_report_and_no_file() {
+    let (dir, _data, decode) = decode_with_report_at("cli_report_failure", "0.04");
+
+    assert_eq!(decode.status.code(), Some(1));
+    assert!(
+        !dir.join("restored.bin").exists(),
+        "a failed decode must not write a file"
+    );
+
+    let report = read_report(&dir);
+    assert_eq!(report.blocks, 105);
+    assert!(report.failed_blocks > 0, "no failed block in {report:?}");
+    assert!(report.failed_blocks <= report.blocks);
+}
+
+#[test]
+fn a_decode_of_a_clean_design_reports_zero_corrections() {
+    let (dir, _data, decode) = decode_with_report_at("cli_report_clean", "0");
+
+    assert!(decode.status.success(), "decode failed: {decode:?}");
+    let text = fs::read_to_string(dir.join("report.json")).unwrap();
+    assert_eq!(
+        text.trim(),
+        r#"{"blocks":105,"corrected_bytes":0,"failed_blocks":0}"#
+    );
+}
+
+#[test]
+fn decode_without_report_writes_no_report() {
+    let dir = work_dir("cli_no_report");
+    let original = dir.join("original.bin");
+    let fasta = dir.join("design.fasta");
+    fs::write(&original, b"hello").unwrap();
+    codec(&[
+        "encode",
+        original.to_str().unwrap(),
+        fasta.to_str().unwrap(),
+    ]);
+
+    let decode = codec(&[
+        "decode",
+        fasta.to_str().unwrap(),
+        dir.join("restored.bin").to_str().unwrap(),
+    ]);
+
+    assert!(decode.status.success());
+    // Only the three files this test made.
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+}

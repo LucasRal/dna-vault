@@ -7,6 +7,36 @@
 
 use crate::CodecError;
 use reed_solomon::{Decoder, DecoderError, Encoder};
+use serde::{Deserialize, Serialize};
+
+// RUST IDEA (serde derive): serde is the crate that turns Rust values into
+// data formats and back ("SERialize / DEserialize"). It is split in two:
+//
+//   - `serde` knows about Rust types. `#[derive(Serialize)]` makes it write,
+//     at compile time, the code that walks this struct field by field.
+//   - a format crate, here `serde_json`, knows about one format. It receives
+//     those fields one by one and writes `{"blocks":524,...}`.
+//
+// So the struct says nothing about JSON, and the same derive would produce
+// YAML or TOML with another format crate. The field names become the keys.
+// Nothing is looked up while the program runs: a field that cannot be
+// serialized is a compile error, not a surprise in production.
+//
+// `Deserialize` is the way back (text to struct). The codec itself only
+// writes reports; the tests read them back to check them.
+
+/// What the repair did, in numbers. Written as JSON by `decode --report`,
+/// whether the decode succeeded or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Report {
+    /// How many blocks of 255 bytes the sequence holds.
+    pub blocks: usize,
+    /// How many wrong bytes were found and corrected, in the repaired blocks.
+    pub corrected_bytes: usize,
+    /// How many blocks had more wrong bytes than can be repaired. Above
+    /// zero, the decode failed and no data was returned.
+    pub failed_blocks: usize,
+}
 
 // RUST IDEA (constants): `const` is a value fixed at compile time. It needs an
 // explicit type, is written in CAPITALS, and is pasted wherever it is used.
@@ -60,27 +90,56 @@ pub fn protect(data: &[u8]) -> Vec<u8> {
 /// Fails if the length is not whole blocks, or if a block has more wrong bytes
 /// than can be repaired. No data is returned in that case.
 pub fn repair(coded: &[u8]) -> Result<Vec<u8>, CodecError> {
+    // `.0` is the first value of the pair: the result, without the report.
+    repair_with_report(coded).0
+}
+
+/// Like `repair`, and also says what it did: a pair of the result and a
+/// `Report`. The report is filled in both cases.
+///
+/// Unlike a plain repair, it does not stop at the first block that cannot be
+/// repaired: it goes on to count them all. The data is still all or nothing.
+/// If one block failed, the result is an error and carries no bytes, however
+/// many other blocks were fine (rule 5).
+pub fn repair_with_report(coded: &[u8]) -> (Result<Vec<u8>, CodecError>, Report) {
+    // `Report::default()` is all zeros: `#[derive(Default)]` wrote it.
+    let mut report = Report::default();
+
     if !coded.len().is_multiple_of(BLOCK_LEN) {
-        return Err(CodecError::IncompleteBlock {
+        let error = CodecError::IncompleteBlock {
             length: coded.len(),
-        });
+        };
+        return (Err(error), report);
     }
 
     let decoder = Decoder::new(PARITY_LEN);
     let mut data = Vec::with_capacity(coded.len() / BLOCK_LEN * DATA_LEN);
 
     for block in coded.chunks(BLOCK_LEN) {
+        report.blocks += 1;
+
         // `None`: we do not know where the errors are; the decoder finds them.
         //
-        // `correct` returns `Result<Buffer, DecoderError>`, but this function
-        // returns `Result<_, CodecError>`. The `?` still works, because of the
-        // `From` implementation below: on an error, `?` calls
-        // `CodecError::from(error)` for us before returning it.
-        let repaired = decoder.correct(block, None)?;
-        data.extend_from_slice(repaired.data());
+        // A `match` on the Result instead of `?`: a failed block must be
+        // counted, not returned at once.
+        match decoder.correct(block, None) {
+            Ok(repaired) => {
+                // A corrected byte is one that differs between what was read
+                // and what the decoder gave back, data and parity included.
+                // `zip` walks two sequences side by side, as pairs.
+                let fixed = repaired.data().iter().chain(repaired.ecc());
+                report.corrected_bytes += block.iter().zip(fixed).filter(|(a, b)| a != b).count();
+                data.extend_from_slice(repaired.data());
+            }
+            Err(DecoderError::TooManyErrors) => report.failed_blocks += 1,
+        }
     }
 
-    Ok(data)
+    if report.failed_blocks > 0 {
+        // `data` is dropped here, with the good blocks it holds.
+        return (Err(CodecError::TooManyErrors), report);
+    }
+    (Ok(data), report)
 }
 
 // RUST IDEA (trait, with From as the example): a trait is a behaviour that a
@@ -98,7 +157,8 @@ pub fn repair(coded: &[u8]) -> Result<Vec<u8>, CodecError> {
 // Other code can then rely on that promise without knowing our types. The `?`
 // operator does exactly that: when the error types differ, it looks for a
 // `From` implementation and uses it to convert. That is the whole mechanism
-// behind `?` working in `repair` above.
+// behind `?`. (`repair_with_report` above matches on the error by hand, so it
+// no longer needs the conversion; it stays for any other caller of `?`.)
 impl From<DecoderError> for CodecError {
     fn from(error: DecoderError) -> CodecError {
         // A match with one arm today. If the crate ever adds another kind of
@@ -175,6 +235,86 @@ mod tests {
         corrupt_bytes(&mut coded[BLOCK_LEN..2 * BLOCK_LEN], 33, &mut rng);
 
         assert_eq!(repair(&coded), Err(CodecError::TooManyErrors));
+    }
+
+    #[test]
+    fn the_report_of_undamaged_blocks_counts_nothing_to_correct() {
+        let data = Rng(4).bytes(500); // 3 blocks
+
+        let (result, report) = repair_with_report(&protect(&data));
+
+        assert_eq!(result, Ok(padded(&data)));
+        assert_eq!(
+            report,
+            Report {
+                blocks: 3,
+                corrected_bytes: 0,
+                failed_blocks: 0
+            }
+        );
+    }
+
+    #[test]
+    fn the_report_counts_every_corrected_byte() {
+        let mut rng = Rng(5);
+        let data = rng.bytes(500); // 3 blocks
+        let mut coded = protect(&data);
+        corrupt_bytes(&mut coded[..BLOCK_LEN], 5, &mut rng);
+        corrupt_bytes(&mut coded[2 * BLOCK_LEN..], 12, &mut rng);
+
+        let (result, report) = repair_with_report(&coded);
+
+        assert_eq!(result, Ok(padded(&data)));
+        assert_eq!(
+            report,
+            Report {
+                blocks: 3,
+                corrected_bytes: 17,
+                failed_blocks: 0
+            }
+        );
+    }
+
+    #[test]
+    fn the_report_of_a_failure_counts_every_failed_block_and_gives_no_data() {
+        let mut rng = Rng(6);
+        let data = rng.bytes(900); // 5 blocks
+        let mut coded = protect(&data);
+        // Blocks 2 and 4 are beyond repair; block 1 is damaged but repairable.
+        // The repair must go on after the first failure to count the second.
+        corrupt_bytes(&mut coded[..BLOCK_LEN], 7, &mut rng);
+        corrupt_bytes(&mut coded[BLOCK_LEN..2 * BLOCK_LEN], 60, &mut rng);
+        corrupt_bytes(&mut coded[3 * BLOCK_LEN..4 * BLOCK_LEN], 60, &mut rng);
+
+        let (result, report) = repair_with_report(&coded);
+
+        assert_eq!(result, Err(CodecError::TooManyErrors));
+        assert_eq!(
+            report,
+            Report {
+                blocks: 5,
+                corrected_bytes: 7,
+                failed_blocks: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_report_is_written_as_json_with_three_fields() {
+        let report = Report {
+            blocks: 524,
+            corrected_bytes: 5120,
+            failed_blocks: 0,
+        };
+
+        let text = serde_json::to_string(&report).unwrap();
+
+        assert_eq!(
+            text,
+            r#"{"blocks":524,"corrected_bytes":5120,"failed_blocks":0}"#
+        );
+        // And back: the same text gives the same report.
+        assert_eq!(serde_json::from_str::<Report>(&text).unwrap(), report);
     }
 
     #[test]

@@ -39,6 +39,10 @@ enum Command {
         input: PathBuf,
         /// Where to write the recovered file
         output: PathBuf,
+        /// Also write what the repair did, as JSON, on success and on failure
+        // `Option<PathBuf>` makes the option optional: `None` when absent.
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
     /// Simulate read errors: replace a share of the letters of a FASTA file
     Corrupt {
@@ -105,14 +109,33 @@ fn run(command: Command) -> Result<(), String> {
             fs::write(&output, fasta)
                 .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
         }
-        Command::Decode { input, output } => {
+        Command::Decode {
+            input,
+            output,
+            report,
+        } => {
             let fasta = fs::read_to_string(&input)
                 .map_err(|e| format!("cannot read {}: {e}", input.display()))?;
 
-            // If decoding fails, `?` leaves `run` here: the line that writes
+            let (result, numbers) = codec::decode_with_report(&fasta);
+
+            // The report is written first, and in both cases: it is how the
+            // caller learns how close a failed decode was. It holds three
+            // counts and never a byte of the file.
+            //
+            // `if let Some(path) = report` runs only when the option was given.
+            if let Some(path) = report {
+                // `to_string` can fail for some types (a map with keys that
+                // are not text, for example), so it returns a Result.
+                let json = serde_json::to_string(&numbers)
+                    .map_err(|e| format!("cannot write the report: {e}"))?;
+                fs::write(&path, json + "\n")
+                    .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            }
+
+            // If decoding failed, `?` leaves `run` here: the line that writes
             // the output file below is never reached (rule 5).
-            let data = codec::decode(&fasta)
-                .map_err(|e| format!("cannot decode {}: {e}", input.display()))?;
+            let data = result.map_err(|e| format!("cannot decode {}: {e}", input.display()))?;
 
             fs::write(&output, data)
                 .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
