@@ -33,7 +33,9 @@ const (
 	Vaulted Status = "vaulted"
 	// RecoveryRequested: the customer asked for the file back.
 	RecoveryRequested Status = "recovery_requested"
-	// Restored: the file was decoded, its checksum matched, it can be downloaded.
+	// Restored: the file was decoded, its checksum matched, and it waits to
+	// be downloaded. After the download, or when its time is over, the copy
+	// is deleted and the package returns to Vaulted.
 	Restored Status = "restored"
 	// Failed: a step before vaulting failed. Nothing leaves this status.
 	// A failed recovery does not fail the package: it goes back to Vaulted,
@@ -54,8 +56,10 @@ var moves = map[Status][]Status{
 	Written:           {Vaulted, Failed},
 	Vaulted:           {RecoveryRequested},
 	RecoveryRequested: {Restored, Vaulted},
-	Restored:          {RecoveryRequested},
-	Failed:            {},
+	// Restored lasts only while a download is waiting: once the file is
+	// downloaded or its time is over, the package is back to Vaulted.
+	Restored: {Vaulted, RecoveryRequested},
+	Failed:   {},
 }
 
 // All returns every status, in lifecycle order.

@@ -24,6 +24,7 @@ var allowedMoves = []move{
 	{Vaulted, RecoveryRequested},  // the customer asks for the file
 	{RecoveryRequested, Restored}, // decoded and checksum matched
 	{RecoveryRequested, Vaulted},  // the recovery failed; the DNA is still safe
+	{Restored, Vaulted},           // downloaded, or the copy's time is over
 	{Restored, RecoveryRequested}, // the DNA is still there: ask again
 	{Uploaded, Failed},            // a step before vaulting failed...
 	{Encoded, Failed},             //

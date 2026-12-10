@@ -28,9 +28,11 @@ type Job struct {
 	Attempts  int     // how many times it has been claimed, this time included
 	UploadKey *string // where the package's encrypted file is
 	DesignKey *string // where the package's design is
-	ReadsKey  *string // verify jobs: where the lab's read-back is
+	ReadsKey  *string // verify and decode jobs: where the lab's read is
 	SHA256    string  // of the encrypted file, as recorded at upload
 	Verified  bool    // the read-back was already checked, on an earlier attempt
+
+	RecoveryID *string // decode jobs: the recovery request they belong to
 }
 
 // ClaimJob takes the oldest queued job of the given kinds for one worker, or
@@ -58,12 +60,13 @@ func (s *Store) ClaimJob(ctx context.Context, worker string, kinds []string) (Jo
 		FROM next, packages p
 		WHERE j.id = next.id AND p.id = j.package_id
 		RETURNING j.id::text, j.package_id::text, j.kind, j.attempts, p.upload_key,
-		          p.design_key, j.reads_key, p.sha256, p.verified_at IS NOT NULL`,
+		          p.design_key, j.reads_key, p.sha256, p.verified_at IS NOT NULL,
+		          j.recovery_request_id::text`,
 		worker, kinds)
 
 	var job Job
 	err := row.Scan(&job.ID, &job.PackageID, &job.Kind, &job.Attempts, &job.UploadKey,
-		&job.DesignKey, &job.ReadsKey, &job.SHA256, &job.Verified)
+		&job.DesignKey, &job.ReadsKey, &job.SHA256, &job.Verified, &job.RecoveryID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNoJob
 	}
@@ -265,7 +268,8 @@ func holdsJob(ctx context.Context, tx pgx.Tx, jobID, worker string) error {
 // RequeueStaleJobs looks for jobs of the given kinds that were claimed longer
 // ago than staleAfter, which means the worker that took them is gone. Each one
 // goes back to the queue, unless it has already been tried maxAttempts times:
-// then the job and its package fail.
+// then the job fails, and with it its package, or, for a decode job, its
+// recovery request (the package returns to vaulted).
 //
 // It returns how many were requeued and how many failed.
 func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter time.Duration, maxAttempts int) (requeued, failed int, err error) {
@@ -278,7 +282,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		// matter if the workers' clocks disagree. SKIP LOCKED again: if another
 		// worker is already handling a row, leave it to them.
 		rows, err := tx.Query(ctx, `
-			SELECT id::text, package_id::text, attempts FROM jobs
+			SELECT id::text, package_id::text, attempts, recovery_request_id::text FROM jobs
 			WHERE status = 'claimed' AND kind = ANY($1)
 			  AND claimed_at < now() - $2 * interval '1 second'
 			ORDER BY claimed_at
@@ -290,13 +294,14 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		type staleJob struct {
 			id, packageID string
 			attempts      int
+			recoveryID    *string
 		}
 		// pgx.CollectRows reads every row into a slice and closes the result.
 		// The result must be fully read before the same connection can run
 		// the updates below.
 		stale, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (staleJob, error) {
 			var j staleJob
-			err := row.Scan(&j.id, &j.packageID, &j.attempts)
+			err := row.Scan(&j.id, &j.packageID, &j.attempts, &j.recoveryID)
 			return j, err
 		})
 		if err != nil {
@@ -327,11 +332,19 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 			if err != nil {
 				return fmt.Errorf("fail job: %w", err)
 			}
-			if err := movePackage(ctx, tx, job.packageID, status.Failed, &reason); err != nil {
+			detail["reason"] = reason
+			action := "package.failed"
+			if job.recoveryID != nil {
+				// A decode job: the recovery fails, not the package. Nothing
+				// was delivered, and the DNA is still in the vault.
+				if err := failRecovery(ctx, tx, *job.recoveryID, job.packageID, reason, nil); err != nil {
+					return err
+				}
+				action = "recovery.failed"
+			} else if err := movePackage(ctx, tx, job.packageID, status.Failed, &reason); err != nil {
 				return err
 			}
-			detail["reason"] = reason
-			if err := audit(ctx, tx, actorWorker, job.packageID, "package.failed", detail); err != nil {
+			if err := audit(ctx, tx, actorWorker, job.packageID, action, detail); err != nil {
 				return err
 			}
 			failed++

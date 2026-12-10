@@ -53,6 +53,9 @@ type Recovery struct {
 	FailureReason *string
 	CreatedAt     time.Time
 	FinishedAt    *time.Time
+	Report        *DecodeReport // what the decode counted; nil until it ran
+	ExpiresAt     *time.Time    // until when the restored file can be downloaded
+	DownloadedAt  *time.Time    // when the customer downloaded it
 }
 
 // NewPackage is what the upload handler knows when the bytes are stored.
@@ -111,7 +114,8 @@ const packageColumns = `
 	p.id::text, p.owner, p.file_name, p.size_bytes, p.sha256, p.status,
 	p.failure_reason, p.strand_count, p.upload_key, p.design_key, p.purged_at,
 	p.created_at, p.updated_at,
-	r.id::text, r.status, r.error_rate, r.read_seed, r.failure_reason, r.created_at, r.finished_at`
+	r.id::text, r.status, r.error_rate, r.read_seed, r.failure_reason, r.created_at, r.finished_at,
+	r.report, r.expires_at, r.downloaded_at`
 
 const latestRecoveryJoin = `
 	LEFT JOIN LATERAL (
@@ -251,6 +255,9 @@ func scanPackage(row scanner) (Package, error) {
 		recoveryReason   *string
 		recoveryCreated  *time.Time
 		recoveryFinished *time.Time
+		recoveryReport   []byte // JSON, or nil
+		recoveryExpires  *time.Time
+		recoveryDownload *time.Time
 	)
 	// Scan needs the ADDRESS of each destination (&x) so it can write into it.
 	err := row.Scan(
@@ -258,6 +265,7 @@ func scanPackage(row scanner) (Package, error) {
 		&pkg.FailureReason, &pkg.StrandCount, &pkg.UploadKey, &pkg.DesignKey, &pkg.PurgedAt,
 		&pkg.CreatedAt, &pkg.UpdatedAt,
 		&recoveryID, &recoveryStatus, &recoveryRate, &recoverySeed, &recoveryReason, &recoveryCreated, &recoveryFinished,
+		&recoveryReport, &recoveryExpires, &recoveryDownload,
 	)
 	if err != nil {
 		return Package{}, err
@@ -272,6 +280,17 @@ func scanPackage(row scanner) (Package, error) {
 			FailureReason: recoveryReason,
 			CreatedAt:     *recoveryCreated,
 			FinishedAt:    recoveryFinished,
+			ExpiresAt:     recoveryExpires,
+			DownloadedAt:  recoveryDownload,
+		}
+		if recoveryReport != nil {
+			// json.Unmarshal fills the struct from JSON text, using the
+			// same tags that named the fields when it was written.
+			var report DecodeReport
+			if err := json.Unmarshal(recoveryReport, &report); err != nil {
+				return Package{}, fmt.Errorf("read recovery report: %w", err)
+			}
+			pkg.LatestRecovery.Report = &report
 		}
 	}
 	return pkg, nil

@@ -63,6 +63,17 @@ func (s *Store) RequestRecovery(ctx context.Context, owner, id string) (Recovery
 			return &PackageStatusError{Status: current}
 		}
 
+		// Asked again while an earlier restored file still waits: that copy
+		// is due for deletion now, not at the end of its hour.
+		if current == string(status.Restored) {
+			_, err := tx.Exec(ctx, `
+				UPDATE recovery_requests SET expires_at = now()
+				WHERE package_id = $1 AND result_key IS NOT NULL`, id)
+			if err != nil {
+				return fmt.Errorf("end waiting download: %w", err)
+			}
+		}
+
 		recovery = Recovery{PackageID: id}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO recovery_requests (package_id, requested_by) VALUES ($1, $2)
