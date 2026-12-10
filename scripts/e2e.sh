@@ -4,9 +4,9 @@
 # It starts the whole stack in Docker, plays the part of the browser with
 # openssl and curl, and checks what the platform did. Today it covers the
 # upload, the encoding (block D2), the approved write to the lab's vault, the
-# read-back check and the purge (block D3), and the recovery request with the
-# lab's approved, noisy read (block D4, first half). Later steps add the decode
-# at 1% errors and the clean failure at 4%.
+# read-back check and the purge (block D3), and the recovery (block D4): the
+# request, the lab's approved noisy read, the decode and the download at 1%
+# errors, the clean failure at 4%, and a second successful recovery.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -321,6 +321,9 @@ VAULT_BEFORE="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d
 echo "202; a second request is refused (409); read job $READ_JOB waits; nothing read"
 
 step "The operator approves the read at 1%: a noisy read reaches the platform"
+# The worker is paused for a moment, so that the read can be looked at before
+# it is decoded and deleted.
+docker compose stop worker >/dev/null 2>&1
 STATUS="$(curl -sS -o "$WORK/approve-read.html" -w '%{http_code}' --user "$OPERATOR" -X POST \
     --data-urlencode 'error_rate=1' --data-urlencode 'seed=42' "$LAB/jobs/$READ_JOB/approve")"
 [ "$STATUS" = 303 ] || fail "approving the read answered $STATUS, want 303: $(cat "$WORK/approve-read.html")"
@@ -361,6 +364,110 @@ ORDER="$(docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
     "SELECT string_agg(action, ' ' ORDER BY id) FROM audit_events WHERE package_id = '$ID' AND action IN ('recovery.requested', 'read.claimed', 'reads.received', 'recovery.read') AND id > (SELECT max(id) FROM audit_events WHERE action = 'package.vaulted')" | tr -d '\r\n')"
 [ "$ORDER" = "recovery.requested read.claimed reads.received recovery.read" ] || fail "audit order is: $ORDER"
 echo "error_rate 0.01, seed 42; decode job queued; audit: requested, claimed, received, read"
+
+# The id, status, failure reason and report of the package's newest request.
+recovery_field() {
+    docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
+        "SELECT $1 FROM recovery_requests WHERE package_id = '$ID' ORDER BY created_at DESC LIMIT 1" | tr -d '\r\n'
+}
+# wait_for_recovery waits until the newest request is over, and prints how.
+wait_for_recovery() {
+    local state=""
+    for _ in $(seq 1 60); do
+        state="$(recovery_field status)"
+        [ "$state" != requested ] && break
+        sleep 1
+    done
+    echo "$state"
+}
+package_status() {
+    curl -sS -H "$AUTH" "$API/packages/$ID" | sed -n 's/.*"status":"\([a-z_]*\)","failure_reason.*/\1/p'
+}
+# download fetches the restored file into $1 and its headers into $2, and
+# prints the HTTP status.
+download() {
+    curl -sS -o "$1" -D "$2" -w '%{http_code}' -H "$AUTH" "$API/packages/$ID/download"
+}
+
+step "The worker decodes the read: the package is restored"
+docker compose start worker >/dev/null 2>&1
+[ "$(wait_for_recovery)" = restored ] || fail "the recovery at 1% ended as: $(recovery_field status) $(recovery_field failure_reason)"
+[ "$(package_status)" = restored ] || fail "the package is $(package_status), want restored"
+RECOVERY="$(recovery_field id)"
+REPORT="$(recovery_field report)"
+[ "$(recovery_field "report->>'failed_blocks'")" = 0 ] || fail "the report shows failed blocks: $REPORT"
+[ "$(recovery_field "report->>'corrected_bytes'")" -gt 1000 ] || fail "the report shows too few corrections for a 1% read: $REPORT"
+grep -q '"corrected_bytes":' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "the API does not show the report"
+# The read is deleted; the only object is the restored file.
+LEFT="$(bucket_objects)"
+[ "$LEFT" = "<Key>restored/$RECOVERY.bin</Key>" ] || fail "the bucket should hold exactly the restored file, it holds: $LEFT"
+echo "restored; report $REPORT; the read is deleted"
+
+step "The download gives back the exact bytes, then the platform holds nothing"
+STATUS="$(download "$WORK/restored.bin" "$WORK/restored.headers")"
+[ "$STATUS" = 200 ] || fail "the download answered $STATUS: $(cat "$WORK/restored.bin")"
+cmp -s "$WORK/restored.bin" "$WORK/encrypted.bin" || fail "the downloaded bytes differ from the upload"
+grep -qi "^x-content-sha256: $SHA" "$WORK/restored.headers" || fail "wrong or missing X-Content-SHA256: $(cat "$WORK/restored.headers")"
+# The browser's last step: decrypt with the key that never left this folder.
+openssl enc -d -aes-256-ctr -pbkdf2 -pass "file:$WORK/key.bin" -in "$WORK/restored.bin" -out "$WORK/recovered-plain.bin"
+cmp -s "$WORK/recovered-plain.bin" "$WORK/plain.bin" || fail "the decrypted file differs from the original"
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "the bucket is not empty after the download: $LEFT"
+[ "$(package_status)" = vaulted ] || fail "the package is $(package_status) after the download, want vaulted"
+[ "$(recovery_field "status || ' ' || (downloaded_at IS NOT NULL) || ' ' || (result_key IS NULL)")" = "restored true true" ] \
+    || fail "the request does not show the download"
+STATUS="$(download "$WORK/twice.bin" "$WORK/twice.headers")"
+[ "$STATUS" = 409 ] || fail "a second download answered $STATUS, want 409"
+echo "$SIZE bytes, identical to the upload; decrypts to the original; bucket empty; a second download is refused"
+
+step "A read at 4% with seed 42 fails cleanly: nothing is delivered"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" "$API/packages/$ID/recovery")"
+[ "$STATUS" = 202 ] || fail "the second recovery request answered $STATUS, want 202"
+READ_JOB2="$(wait_for_job "$ID")"
+[ -n "$READ_JOB2" ] || fail "the second read job never appeared on the operator page"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST \
+    --data-urlencode 'error_rate=4' --data-urlencode 'seed=42' "$LAB/jobs/$READ_JOB2/approve")"
+[ "$STATUS" = 303 ] || fail "approving the read at 4% answered $STATUS, want 303"
+[ "$(wait_for_recovery)" = failed ] || fail "the recovery at 4% ended as: $(recovery_field status)"
+REASON="$(recovery_field failure_reason)"
+grep -q 'blocks could not be repaired' <<<"$REASON" || fail "unexpected failure reason: $REASON"
+[ "$(recovery_field "report->>'failed_blocks'")" -gt 0 ] || fail "the report of a failed decode shows no failed block"
+[ "$(recovery_field "(result_key IS NULL) || ' ' || error_rate || ' ' || read_seed")" = "true 0.04 42" ] \
+    || fail "the failed request has a file, or lost its rate and seed"
+# A failed recovery does not fail the package: the DNA is still in the vault.
+[ "$(package_status)" = vaulted ] || fail "the package is $(package_status) after a failed recovery, want vaulted"
+STATUS="$(download "$WORK/nothing.bin" "$WORK/nothing.headers")"
+[ "$STATUS" = 409 ] || fail "a download after a failed recovery answered $STATUS, want 409"
+grep -q '"code":"invalid_status"' "$WORK/nothing.bin" || fail "unexpected body: $(cat "$WORK/nothing.bin")"
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "the bucket is not empty after a failed recovery: $LEFT"
+[ "$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)" = "$VAULT_BEFORE" ] \
+    || fail "the vault file changed"
+echo "failed: $REASON"
+echo "report $(recovery_field report); no download (409); bucket empty; package back to vaulted"
+
+step "The same package is recovered again at 1%"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" "$API/packages/$ID/recovery")"
+[ "$STATUS" = 202 ] || fail "the third recovery request answered $STATUS, want 202"
+READ_JOB3="$(wait_for_job "$ID")"
+[ -n "$READ_JOB3" ] || fail "the third read job never appeared on the operator page"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST \
+    --data-urlencode 'error_rate=1' --data-urlencode 'seed=7' "$LAB/jobs/$READ_JOB3/approve")"
+[ "$STATUS" = 303 ] || fail "approving the third read answered $STATUS, want 303"
+[ "$(wait_for_recovery)" = restored ] || fail "the third recovery ended as: $(recovery_field status) $(recovery_field failure_reason)"
+STATUS="$(download "$WORK/again.bin" "$WORK/again.headers")"
+[ "$STATUS" = 200 ] || fail "the download answered $STATUS"
+cmp -s "$WORK/again.bin" "$WORK/encrypted.bin" || fail "the bytes of the second recovery differ from the upload"
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "the bucket is not empty after the download: $LEFT"
+[ "$(package_status)" = vaulted ] || fail "the package is $(package_status), want vaulted"
+OUTCOMES="$(docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
+    "SELECT string_agg(status, ' ' ORDER BY created_at) FROM recovery_requests WHERE package_id = '$ID'" | tr -d '\r\n')"
+[ "$OUTCOMES" = "restored failed restored" ] || fail "the three requests ended as: $OUTCOMES"
+ORDER="$(docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
+    "SELECT string_agg(action, ' ' ORDER BY id) FROM audit_events WHERE package_id = '$ID' AND action IN ('recovery.restored', 'recovery.downloaded', 'recovery.failed', 'recovery.expired')" | tr -d '\r\n')"
+[ "$ORDER" = "recovery.restored recovery.downloaded recovery.failed recovery.restored recovery.downloaded" ] || fail "audit order is: $ORDER"
+echo "identical to the upload again; three requests: $OUTCOMES"
 
 step "A second package is rejected by the operator: it fails, nothing is written"
 head -c 2000 /dev/urandom > "$WORK/second.bin"
