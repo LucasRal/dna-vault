@@ -22,7 +22,8 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 - Every arrow into the lab starts from the lab: it pulls its jobs from the API.
   The API holds no address for the lab; `api/internal/config/rule2_test.go`
   fails if one appears. The lab (`lab/`, its own Go module, standard library
-  only) keeps the vault on a volume that no other service mounts.
+  only) keeps the vault on a volume that no other service mounts. Its image
+  also carries the codec, used only to simulate read errors on a recovery.
 
 ## Commands
 

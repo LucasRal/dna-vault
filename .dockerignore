@@ -1,9 +1,10 @@
-# For images built from the repository root (the worker). Only codec/ and api/
-# are needed; leaving the rest out keeps builds fast and the cache stable.
+# For images built from the repository root: the worker (codec/ and api/) and
+# the lab (codec/ and lab/). Leaving the rest out keeps builds fast and the
+# cache stable. Each Dockerfile copies only its own folders, so a change in
+# lab/ does not rebuild the worker.
 .git
 .env
 docs
-lab
 portal
 scripts
 codec/target

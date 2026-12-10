@@ -102,7 +102,10 @@ services:
   # calls it. Its one port is the operator page, for a person, published on
   # this machine only.
   lab:
-    build: ./lab
+    build:
+      # Built from the repository root: the image needs codec/ and lab/.
+      context: .
+      dockerfile: lab/Dockerfile
     environment:
       API_URL: http://api:8080
       LAB_TOKEN: ${LAB_TOKEN:-dev-lab-token}
