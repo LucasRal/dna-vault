@@ -533,3 +533,86 @@ That is how the object store's `Delete` is tested for an answer the real store
 in this project never gives (404), and how the lab's platform client is tested.
 
 First seen: `api/internal/objectstore/objectstore_test.go`.
+
+## Why recovery is gated
+
+Asking for a file back does not read anything. `POST /packages/{id}/recovery`
+writes a request row, moves the package to `recovery_requested` and queues a
+read job, in one transaction. It answers **202 Accepted**: "recorded, not
+done".
+
+Three independent things must then line up before the customer has a file:
+
+| Gate | Who holds it | Where it is checked |
+| --- | --- | --- |
+| The customer's token | The customer | The API, on the request |
+| The operator's approval | A person inside the lab | The lab's own page; the platform cannot reach it |
+| The encryption key | The customer's browser | Nowhere on the server: without it the result is noise |
+
+So no single stolen secret is enough. A stolen customer token can ask, but the
+operator sees the request and what comes out is still encrypted. A platform
+that is taken over can queue a read job, but cannot make the lab act on it,
+because the lab pulls its jobs and writes or reads only on approval.
+
+Two smaller gates are in the status rules: only a package that is in the vault
+can be requested (409 otherwise), and only one request can be open at a time
+(the database also has a unique index for that).
+
+A refused read does not fail the package. The DNA is still in the vault, so
+the package returns to `vaulted`, the reason is kept on the request row, and
+the customer can ask again.
+
+First seen: `RequestRecovery` in `api/internal/store/recovery.go` (lesson 4.1).
+
+## How the lab's Dockerfile reuses the codec
+
+The lab needs the codec program for one thing: `codec corrupt`, to imitate the
+errors of a sequencing machine on a read. The worker needs it to encode and
+decode. Both images are built from the repository root, and both begin with
+the same stage, line for line:
+
+```dockerfile
+FROM rust:1.100-alpine AS codec
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY codec/ ./
+RUN ... cargo build --release --locked --bin codec ...
+```
+
+Docker caches every build step under a key made of the instruction's text and
+the content of the files it uses. Same steps over the same files means the
+same key: the codec is compiled once, and the second image's build log shows
+`CACHED` for every line of that stage.
+
+Each image then takes only what it needs with `COPY --from=codec`. Neither
+ships the Rust compiler or the source.
+
+Two consequences to remember:
+
+- Change the stage in **both** Dockerfiles, or each image compiles its own
+  copy (still correct, only slower).
+- The root `.dockerignore` decides what a build can see. It leaves out `docs`,
+  `portal`, test files and `codec/target`, so editing those never invalidates
+  the cache.
+
+The lab's Go code still shares nothing with the platform's: it has its own
+small runner for the program (`lab/internal/codec`).
+
+First seen: `lab/Dockerfile` and `api/Dockerfile.worker`.
+
+## Checking a number that came from a form
+
+The operator types the error rate in percent. Three habits from that handler:
+
+- **Check on the server.** `min` and `max` in the HTML help the operator; they
+  protect nothing, because a request can be sent without the page.
+- **Refuse NaN on purpose.** `strconv.ParseFloat("NaN")` succeeds, and every
+  comparison with NaN is false. So `value < 0 || value > 10` lets NaN through.
+  Written the other way round, `!(value >= 0 && value <= 10)`, it is refused.
+- **Convert units in one place.** The form speaks percent; the codec and the
+  API speak shares of 1. The division by 100 happens once, in `readOptions`.
+
+`strconv.ParseUint(text, 10, 32)` parses a whole number and refuses anything
+that does not fit in 32 bits, a minus sign included.
+
+First seen: `readOptions` in `lab/internal/operator/operator.go`.
