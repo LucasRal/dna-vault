@@ -4,8 +4,9 @@
 # It starts the whole stack in Docker, plays the part of the browser with
 # openssl and curl, and checks what the platform did. Today it covers the
 # upload, the encoding (block D2), the approved write to the lab's vault, the
-# read-back check and the purge (block D3). Later steps add recovery at 1%
-# errors and the clean failure at 4%.
+# read-back check and the purge (block D3), and the recovery request with the
+# lab's approved, noisy read (block D4, first half). Later steps add the decode
+# at 1% errors and the clean failure at 4%.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -126,6 +127,13 @@ STRANDS="$(sed -n 's/.*"strand_count":\([0-9]*\).*/\1/p' "$WORK/encoded.json")"
 [ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action IN ('package.encoded', 'package.awaiting_write')")" = 2 ] \
     || fail "the two status moves are not in the audit trail"
 echo "awaiting_write, $STRANDS strands, a write job for the lab"
+
+step "Recovery is refused while the package is not in the vault"
+STATUS="$(curl -sS -o "$WORK/early.json" -w '%{http_code}' -X POST -H "$AUTH" "$API/packages/$ID/recovery")"
+[ "$STATUS" = 409 ] || fail "recovery of an awaiting_write package answered $STATUS, want 409: $(cat "$WORK/early.json")"
+grep -q '"code":"invalid_status"' "$WORK/early.json" || fail "unexpected error: $(cat "$WORK/early.json")"
+[ "$(psql_count "SELECT count(*) FROM recovery_requests")" = 0 ] || fail "a refused recovery left a request row"
+echo "refused (409 invalid_status)"
 
 step "The design preview shows strands of A, C, G, T"
 STATUS="$(curl -sS -o "$WORK/preview.txt" -w '%{http_code}' -H "$AUTH" "$API/packages/$ID/design-preview")"
@@ -293,6 +301,66 @@ STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" "$API/lab/j
 STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $LAB_TOKEN" "$API/packages")"
 [ "$STATUS" = 401 ] || fail "the lab token on /packages answered $STATUS, want 401"
 echo "both refused (401)"
+
+step "The customer asks for the file back: recorded, and nothing is read"
+STATUS="$(curl -sS -o "$WORK/recovery.json" -w '%{http_code}' -X POST -H "$AUTH" "$API/packages/$ID/recovery")"
+[ "$STATUS" = 202 ] || fail "the recovery request answered $STATUS, want 202: $(cat "$WORK/recovery.json")"
+grep -q '"status":"requested"' "$WORK/recovery.json" || fail "unexpected body: $(cat "$WORK/recovery.json")"
+grep -q '"status":"recovery_requested"' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "the package is not recovery_requested"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" "$API/packages/$ID/recovery")"
+[ "$STATUS" = 409 ] || fail "a second request while one is open answered $STATUS, want 409"
+READ_JOB="$(wait_for_job "$ID")"
+[ -n "$READ_JOB" ] || fail "the read job never appeared on the operator page"
+curl -sS --user "$OPERATOR" "$LAB/" | grep -q 'name="error_rate"' || fail "the operator page shows no error-rate field for the read job"
+sleep 3   # several polls go by, and nobody approves
+LEFT="$(bucket_objects)"
+[ -z "$LEFT" ] || fail "something reached the platform before the operator approved: $LEFT"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'decode'")" = 0 ] \
+    || fail "a decode job exists before any read"
+VAULT_BEFORE="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)"
+echo "202; a second request is refused (409); read job $READ_JOB waits; nothing read"
+
+step "The operator approves the read at 1%: a noisy read reaches the platform"
+STATUS="$(curl -sS -o "$WORK/approve-read.html" -w '%{http_code}' --user "$OPERATOR" -X POST \
+    --data-urlencode 'error_rate=1' --data-urlencode 'seed=42' "$LAB/jobs/$READ_JOB/approve")"
+[ "$STATUS" = 303 ] || fail "approving the read answered $STATUS, want 303: $(cat "$WORK/approve-read.html")"
+LEFT="$(bucket_objects)"
+[ "$LEFT" = "<Key>reads/$READ_JOB.fasta</Key>" ] || fail "the bucket should hold exactly the read, it holds: $LEFT"
+curl -sS --fail --aws-sigv4 "aws:amz:us-east-1:s3" --user "$S3_ACCESS_KEY:$S3_SECRET_KEY" \
+    -o "$WORK/read.fasta" "$S3/$S3_BUCKET/reads/$READ_JOB.fasta" || fail "could not download the read"
+# Same shape as the sequence, titles untouched, and about 1% of the letters wrong.
+[ "$(wc -c < "$WORK/read.fasta" | tr -d ' ')" = "$(wc -c < "$WORK/design.fasta" | tr -d ' ')" ] || fail "the read and the sequence differ in size"
+cmp -s <(grep '^>' "$WORK/read.fasta") <(grep '^>' "$WORK/design.fasta") || fail "strand titles were damaged"
+LETTERS="$(grep -v '^>' "$WORK/design.fasta" | tr -d '\n' | wc -c | tr -d ' ')"
+# cmp -l prints one line per differing byte. It exits 1 when the files differ,
+# which is what we expect here, so that exit code is not a failure.
+WRONG="$({ cmp -l "$WORK/design.fasta" "$WORK/read.fasta" || true; } | wc -l | tr -d ' ')"
+awk -v w="$WRONG" -v l="$LETTERS" 'BEGIN { s = w / l; exit !(s > 0.005 && s < 0.015) }' \
+    || fail "$WRONG of $LETTERS letters differ: not about 1%"
+echo "reads/$READ_JOB.fasta stored: $WRONG of $LETTERS letters differ"
+
+step "The vault file is untouched, and the read can be reproduced from its seed"
+[ "$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)" = "$VAULT_BEFORE" ] \
+    || fail "the vault file changed during the read"
+[ "$(docker compose exec -T lab stat -c '%a' "/vault/$ID.fasta" | tr -d '[:space:]')" = 400 ] || fail "the vault file is not read-only"
+AGAIN="$(docker compose exec -T lab sh -c \
+    "codec corrupt /vault/$ID.fasta /tmp/again.fasta --rate 0.01 --seed 42 && sha256sum /tmp/again.fasta; rm -f /tmp/again.fasta" | cut -d' ' -f1)"
+[ "$AGAIN" = "$(sha256_of "$WORK/read.fasta")" ] || fail "the same rate and seed did not give the same read"
+echo "vault file unchanged and read-only; rate 0.01 with seed 42 gives the same read again"
+
+step "The request carries the rate and seed, and a decode job is queued"
+curl -sS -H "$AUTH" "$API/packages/$ID" > "$WORK/reading.json"
+grep -q '"status":"recovery_requested"' "$WORK/reading.json" || fail "the package left recovery_requested: $(cat "$WORK/reading.json")"
+grep -q '"error_rate":0.01' "$WORK/reading.json" || fail "the request does not show the error rate: $(cat "$WORK/reading.json")"
+grep -q '"read_seed":42' "$WORK/reading.json" || fail "the request does not show the seed: $(cat "$WORK/reading.json")"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'read' AND status = 'done'")" = 1 ] \
+    || fail "the read job is not done"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'decode' AND status = 'queued' AND reads_key = 'reads/$READ_JOB.fasta'")" = 1 ] \
+    || fail "no decode job is queued for the read"
+ORDER="$(docker compose exec -T postgres psql -U dnavault -d dnavault -tAc \
+    "SELECT string_agg(action, ' ' ORDER BY id) FROM audit_events WHERE package_id = '$ID' AND action IN ('recovery.requested', 'read.claimed', 'reads.received', 'recovery.read') AND id > (SELECT max(id) FROM audit_events WHERE action = 'package.vaulted')" | tr -d '\r\n')"
+[ "$ORDER" = "recovery.requested read.claimed reads.received recovery.read" ] || fail "audit order is: $ORDER"
+echo "error_rate 0.01, seed 42; decode job queued; audit: requested, claimed, received, read"
 
 step "A second package is rejected by the operator: it fails, nothing is written"
 head -c 2000 /dev/urandom > "$WORK/second.bin"
