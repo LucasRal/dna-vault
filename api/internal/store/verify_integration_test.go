@@ -17,7 +17,7 @@ func written(t *testing.T, st *Store) string {
 	if err != nil {
 		t.Fatalf("ClaimLabJob failed: %v", err)
 	}
-	if err := st.SetLabJobReads(ctx, job.ID, "reads/"+job.ID+".fasta"); err != nil {
+	if err := st.SetLabJobReads(ctx, job.ID, "reads/"+job.ID+".fasta", nil); err != nil {
 		t.Fatalf("SetLabJobReads failed: %v", err)
 	}
 	if err := st.CompleteLabJob(ctx, job.ID); err != nil {

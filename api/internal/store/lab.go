@@ -11,9 +11,19 @@ import (
 	"dna-vault/api/internal/status"
 )
 
-// labKinds are the jobs handed to the lab. Read jobs join the list with
-// recovery (block D4); until then the lab is only ever given write jobs.
-var labKinds = []string{"write"}
+// labKinds are the jobs handed to the lab: storing a design (write) and
+// reading a sequence back for a recovery (read).
+var labKinds = []string{"write", "read"}
+
+// ErrNotAWriteJob means the design was asked for a job that has none to give:
+// only a write job comes with a design.
+var ErrNotAWriteJob = errors.New("only a write job has a design")
+
+// ReadInfo says how the lab made the read of a recovery.
+type ReadInfo struct {
+	ErrorRate float64 // the share of letters it damaged, 0.01 for 1%
+	Seed      uint32  // the seed of its random generator
+}
 
 // LabJob is what the lab is told about a job: what to write and how big it
 // is. No file name, no owner, no storage key.
@@ -83,6 +93,7 @@ var ErrReadsMissing = errors.New("the reads were not sent")
 type labJob struct {
 	kind, status, packageID string
 	readsKey                *string
+	recoveryID              *string // read jobs: the request they belong to
 }
 
 // lockLabJob reads a job and locks its row until the transaction ends.
@@ -92,10 +103,10 @@ type labJob struct {
 func lockLabJob(ctx context.Context, tx pgx.Tx, jobID string) (labJob, error) {
 	var job labJob
 	err := tx.QueryRow(ctx, `
-		SELECT kind, status, package_id::text, reads_key FROM jobs
+		SELECT kind, status, package_id::text, reads_key, recovery_request_id::text FROM jobs
 		WHERE id = $1 AND kind = ANY($2)
 		FOR UPDATE`, jobID, labKinds,
-	).Scan(&job.kind, &job.status, &job.packageID, &job.readsKey)
+	).Scan(&job.kind, &job.status, &job.packageID, &job.readsKey, &job.recoveryID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return labJob{}, ErrNotFound
 	}
@@ -117,6 +128,9 @@ func (s *Store) LabJobDesignKey(ctx context.Context, jobID string) (string, erro
 		if job.status != "claimed" {
 			return &JobStatusError{Status: job.status}
 		}
+		if job.kind != "write" {
+			return ErrNotAWriteJob
+		}
 
 		var designKey *string
 		err = tx.QueryRow(ctx, `SELECT design_key FROM packages WHERE id = $1`, job.packageID).Scan(&designKey)
@@ -132,10 +146,11 @@ func (s *Store) LabJobDesignKey(ctx context.Context, jobID string) (string, erro
 	return key, err
 }
 
-// CheckLabJobClaimed says whether the lab holds this job, without changing
-// anything. The reads endpoint asks before accepting a body.
-func (s *Store) CheckLabJobClaimed(ctx context.Context, jobID string) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
+// LabJobKind returns the kind of a job the lab holds ("write" or "read"),
+// without changing anything. The reads endpoint asks before accepting a body.
+func (s *Store) LabJobKind(ctx context.Context, jobID string) (string, error) {
+	var kind string
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		job, err := lockLabJob(ctx, tx, jobID)
 		if err != nil {
 			return err
@@ -143,13 +158,18 @@ func (s *Store) CheckLabJobClaimed(ctx context.Context, jobID string) error {
 		if job.status != "claimed" {
 			return &JobStatusError{Status: job.status}
 		}
+		kind = job.kind
 		return nil
 	})
+	return kind, err
 }
 
-// SetLabJobReads records where the lab's read-back was stored. Sending again
+// SetLabJobReads records where the lab's read was stored. Sending again
 // replaces the previous one, as long as the job is still claimed.
-func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string) error {
+//
+// For a read job, read says how the read was made, and it is written on the
+// recovery request. For a write job (the read-back at 0% errors) it is nil.
+func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string, read *ReadInfo) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		job, err := lockLabJob(ctx, tx, jobID)
 		if err != nil {
@@ -161,13 +181,32 @@ func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string) error {
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET reads_key = $2 WHERE id = $1`, jobID, key); err != nil {
 			return fmt.Errorf("record reads: %w", err)
 		}
-		return audit(ctx, tx, actorLab, job.packageID, "reads.received", map[string]any{"job_id": jobID})
+
+		detail := map[string]any{"job_id": jobID}
+		if job.kind == "read" {
+			if read == nil || job.recoveryID == nil {
+				return errors.New("the read of a recovery needs its error rate and seed")
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE recovery_requests SET error_rate = $2, read_seed = $3 WHERE id = $1`,
+				*job.recoveryID, read.ErrorRate, int64(read.Seed))
+			if err != nil {
+				return fmt.Errorf("record read info: %w", err)
+			}
+			detail["error_rate"], detail["seed"] = read.ErrorRate, read.Seed
+		}
+		return audit(ctx, tx, actorLab, job.packageID, "reads.received", detail)
 	})
 }
 
-// CompleteLabJob records that the lab did a write job, in one transaction:
-// the job is done, the package moves to written, a verify job is queued for
-// the worker, and the audit trail says so.
+// CompleteLabJob records that the lab did a job, in one transaction.
+//
+// A write job: the job is done, the package moves to written, a verify job
+// is queued for the worker, and the audit trail says so.
+//
+// A read job: the job is done and a decode job is queued for the worker. The
+// package stays recovery_requested: whether the customer gets the file back
+// is decided by the decode, not by the lab.
 //
 // The platform cannot see the operator. It trusts the lab's report that a
 // person approved (rule 4 is enforced in the lab's code). What it does NOT
@@ -197,6 +236,28 @@ func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', finished_at = now() WHERE id = $1`, jobID); err != nil {
 			return fmt.Errorf("finish lab job: %w", err)
 		}
+
+		if job.kind == "read" {
+			// The decode job belongs to the same recovery request and
+			// points at the read the lab just sent.
+			_, err = tx.Exec(ctx, `
+				INSERT INTO jobs (package_id, kind, recovery_request_id, reads_key)
+				VALUES ($1, 'decode', $2, $3)`,
+				job.packageID, job.recoveryID, *job.readsKey)
+			if err != nil {
+				return fmt.Errorf("queue decode job: %w", err)
+			}
+			var rate *float64
+			var seed *int64
+			err = tx.QueryRow(ctx, `SELECT error_rate, read_seed FROM recovery_requests WHERE id = $1`, job.recoveryID).Scan(&rate, &seed)
+			if err != nil {
+				return fmt.Errorf("read recovery request: %w", err)
+			}
+			return audit(ctx, tx, actorLab, job.packageID, "recovery.read", map[string]any{
+				"job_id": jobID, "recovery_id": job.recoveryID, "error_rate": rate, "seed": seed,
+			})
+		}
+
 		if err := movePackage(ctx, tx, job.packageID, status.Written, nil); err != nil {
 			return err
 		}
@@ -212,8 +273,14 @@ func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 	})
 }
 
-// FailLabJob records that the operator refused a write job, or that the lab
-// could not do it: the job and the package fail with the given reason.
+// FailLabJob records that the operator refused a job, or that the lab could
+// not do it.
+//
+// A write job: the job and the package fail with the given reason.
+//
+// A read job: the job and the RECOVERY REQUEST fail with the given reason,
+// and the package returns to vaulted. It is not failed: the DNA is still in
+// the vault, and the customer can ask again.
 func (s *Store) FailLabJob(ctx context.Context, jobID, reason string) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		job, err := lockLabJob(ctx, tx, jobID)
@@ -233,6 +300,22 @@ func (s *Store) FailLabJob(ctx context.Context, jobID, reason string) error {
 		if err != nil {
 			return fmt.Errorf("fail lab job: %w", err)
 		}
+
+		if job.kind == "read" {
+			_, err = tx.Exec(ctx, `
+				UPDATE recovery_requests SET status = 'failed', failure_reason = $2, finished_at = now()
+				WHERE id = $1 AND status = 'requested'`, job.recoveryID, reason)
+			if err != nil {
+				return fmt.Errorf("fail recovery request: %w", err)
+			}
+			if err := movePackage(ctx, tx, job.packageID, status.Vaulted, nil); err != nil {
+				return err
+			}
+			return audit(ctx, tx, actorLab, job.packageID, "recovery.failed", map[string]any{
+				"step": "read", "reason": reason, "job_id": jobID, "recovery_id": job.recoveryID,
+			})
+		}
+
 		if err := movePackage(ctx, tx, job.packageID, status.Failed, &reason); err != nil {
 			return err
 		}

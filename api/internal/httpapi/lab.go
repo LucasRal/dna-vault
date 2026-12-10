@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -121,9 +122,27 @@ func (h *handlers) labReads(c *gin.Context) {
 
 	// Ask before accepting the bytes: a caller with no claimed job should not
 	// get to fill the object store.
-	if err := h.deps.Store.CheckLabJobClaimed(ctx, jobID); err != nil {
+	kind, err := h.deps.Store.LabJobKind(ctx, jobID)
+	if err != nil {
 		labJobError(c, "check lab job", err)
 		return
+	}
+
+	// The read made for a recovery says how it was made: the share of letters
+	// damaged and the seed of the generator. A write job's read-back is the
+	// sequence as stored and carries neither.
+	var read *store.ReadInfo
+	if kind == "read" {
+		rate, rateErr := strconv.ParseFloat(c.Query("error_rate"), 64)
+		seed, seedErr := strconv.ParseUint(c.Query("seed"), 10, 32)
+		// `!(rate >= 0 && rate <= 1)` is also true for NaN, which every
+		// comparison answers false to.
+		if rateErr != nil || seedErr != nil || !(rate >= 0 && rate <= 1) {
+			writeError(c, http.StatusBadRequest, "bad_request",
+				"The read of a recovery needs error_rate (0 to 1) and seed (0 to 4294967295) as query parameters.")
+			return
+		}
+		read = &store.ReadInfo{ErrorRate: rate, Seed: uint32(seed)}
 	}
 
 	// One key per job: sending again overwrites the previous read.
@@ -144,7 +163,7 @@ func (h *handlers) labReads(c *gin.Context) {
 		return
 	}
 
-	if err := h.deps.Store.SetLabJobReads(ctx, jobID, key); err != nil {
+	if err := h.deps.Store.SetLabJobReads(ctx, jobID, key, read); err != nil {
 		h.removeObject(ctx, key)
 		labJobError(c, "record reads", err)
 		return
@@ -220,6 +239,8 @@ func labJobError(c *gin.Context, what string, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not_found", "Job not found.")
+	case errors.Is(err, store.ErrNotAWriteJob):
+		writeError(c, http.StatusConflict, "invalid_status", "Only a write job has a design to fetch.")
 	case errors.Is(err, store.ErrReadsMissing):
 		writeError(c, http.StatusConflict, "invalid_status",
 			"Send what was read back from the vault (PUT .../reads) before reporting the job done.")

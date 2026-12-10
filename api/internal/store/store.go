@@ -48,7 +48,8 @@ type Recovery struct {
 	ID            string
 	PackageID     string
 	Status        string
-	ErrorRate     *float64
+	ErrorRate     *float64 // the share of wrong letters in the lab's read
+	ReadSeed      *int64   // the seed of that read
 	FailureReason *string
 	CreatedAt     time.Time
 	FinishedAt    *time.Time
@@ -110,7 +111,7 @@ const packageColumns = `
 	p.id::text, p.owner, p.file_name, p.size_bytes, p.sha256, p.status,
 	p.failure_reason, p.strand_count, p.upload_key, p.design_key, p.purged_at,
 	p.created_at, p.updated_at,
-	r.id::text, r.status, r.error_rate, r.failure_reason, r.created_at, r.finished_at`
+	r.id::text, r.status, r.error_rate, r.read_seed, r.failure_reason, r.created_at, r.finished_at`
 
 const latestRecoveryJoin = `
 	LEFT JOIN LATERAL (
@@ -246,6 +247,7 @@ func scanPackage(row scanner) (Package, error) {
 		recoveryID       *string
 		recoveryStatus   *string
 		recoveryRate     *float64
+		recoverySeed     *int64
 		recoveryReason   *string
 		recoveryCreated  *time.Time
 		recoveryFinished *time.Time
@@ -255,7 +257,7 @@ func scanPackage(row scanner) (Package, error) {
 		&pkg.ID, &pkg.Owner, &pkg.FileName, &pkg.SizeBytes, &pkg.SHA256, &pkg.Status,
 		&pkg.FailureReason, &pkg.StrandCount, &pkg.UploadKey, &pkg.DesignKey, &pkg.PurgedAt,
 		&pkg.CreatedAt, &pkg.UpdatedAt,
-		&recoveryID, &recoveryStatus, &recoveryRate, &recoveryReason, &recoveryCreated, &recoveryFinished,
+		&recoveryID, &recoveryStatus, &recoveryRate, &recoverySeed, &recoveryReason, &recoveryCreated, &recoveryFinished,
 	)
 	if err != nil {
 		return Package{}, err
@@ -266,6 +268,7 @@ func scanPackage(row scanner) (Package, error) {
 			PackageID:     pkg.ID,
 			Status:        *recoveryStatus,
 			ErrorRate:     recoveryRate,
+			ReadSeed:      recoverySeed,
 			FailureReason: recoveryReason,
 			CreatedAt:     *recoveryCreated,
 			FinishedAt:    recoveryFinished,

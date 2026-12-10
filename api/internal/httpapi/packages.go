@@ -289,6 +289,7 @@ type recoveryJSON struct {
 	PackageID     string     `json:"package_id"`
 	Status        string     `json:"status"`
 	ErrorRate     *float64   `json:"error_rate"`
+	ReadSeed      *int64     `json:"read_seed"`
 	FailureReason *string    `json:"failure_reason"`
 	CreatedAt     time.Time  `json:"created_at"`
 	FinishedAt    *time.Time `json:"finished_at"`
@@ -303,10 +304,42 @@ func toPackageJSON(p store.Package) packageJSON {
 		PurgedAt: p.PurgedAt, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if r := p.LatestRecovery; r != nil {
-		out.LatestRecovery = &recoveryJSON{
-			ID: r.ID, PackageID: r.PackageID, Status: r.Status, ErrorRate: r.ErrorRate,
-			FailureReason: r.FailureReason, CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
-		}
+		recovery := toRecoveryJSON(*r)
+		out.LatestRecovery = &recovery
 	}
 	return out
+}
+
+func toRecoveryJSON(r store.Recovery) recoveryJSON {
+	return recoveryJSON{
+		ID: r.ID, PackageID: r.PackageID, Status: r.Status, ErrorRate: r.ErrorRate,
+		ReadSeed: r.ReadSeed, FailureReason: r.FailureReason,
+		CreatedAt: r.CreatedAt, FinishedAt: r.FinishedAt,
+	}
+}
+
+// requestRecovery handles POST /packages/{id}/recovery: the customer asks
+// for the file back. Nothing is read here; see store.RequestRecovery for why.
+func (h *handlers) requestRecovery(c *gin.Context) {
+	id := c.Param("id")
+	if err := uuid.Validate(id); err != nil {
+		writeError(c, http.StatusBadRequest, "bad_request", "The package id must be a UUID.")
+		return
+	}
+
+	recovery, err := h.deps.Store.RequestRecovery(c.Request.Context(), demoOwner, id)
+	var statusErr *store.PackageStatusError
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "Package not found.")
+	case errors.As(err, &statusErr):
+		writeError(c, http.StatusConflict, "invalid_status",
+			fmt.Sprintf("Recovery can be requested when the package is vaulted or restored; it is %s.", statusErr.Status))
+	case err != nil:
+		internalError(c, "request recovery", err)
+	default:
+		// 202 Accepted: the request is recorded, the work is not done. The
+		// customer follows the package's status from here.
+		c.JSON(http.StatusAccepted, toRecoveryJSON(recovery))
+	}
 }

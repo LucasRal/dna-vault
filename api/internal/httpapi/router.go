@@ -26,12 +26,13 @@ type PackageStore interface {
 	CreatePackage(ctx context.Context, p store.NewPackage) (store.Package, error)
 	ListPackages(ctx context.Context, owner string) ([]store.Package, error)
 	GetPackage(ctx context.Context, owner, id string) (store.Package, error)
+	RequestRecovery(ctx context.Context, owner, id string) (store.Recovery, error)
 
 	// The lab's side (lab.go).
 	ClaimLabJob(ctx context.Context) (store.LabJob, error)
 	LabJobDesignKey(ctx context.Context, jobID string) (string, error)
-	CheckLabJobClaimed(ctx context.Context, jobID string) error
-	SetLabJobReads(ctx context.Context, jobID, key string) error
+	LabJobKind(ctx context.Context, jobID string) (string, error)
+	SetLabJobReads(ctx context.Context, jobID, key string, read *store.ReadInfo) error
 	CompleteLabJob(ctx context.Context, jobID string) error
 	FailLabJob(ctx context.Context, jobID, reason string) error
 }
@@ -99,6 +100,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	packages.GET("", h.list)
 	packages.GET("/:id", h.get)
 	packages.GET("/:id/design-preview", h.designPreview)
+	packages.POST("/:id/recovery", h.requestRecovery)
 
 	// The lab's door: another prefix, another token. Every route here is
 	// something the LAB asks for. There is no code anywhere in this module

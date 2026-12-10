@@ -321,8 +321,31 @@ paths:
         the first read after storing, used to verify the write. For a read job
         it is the read made for a recovery, with its read errors. Sending it
         again replaces the previous one, until the job is completed.
+
+        For a read job, `error_rate` and `seed` are required: they say how the
+        read was made and are recorded on the recovery request. For a write
+        job they are ignored.
       security:
         - labToken: []
+      parameters:
+        - name: error_rate
+          in: query
+          required: false
+          description: Read jobs only. The share of wrong letters in the read (0.01 is 1%).
+          schema:
+            type: number
+            minimum: 0
+            maximum: 1
+        - name: seed
+          in: query
+          required: false
+          description: |
+            Read jobs only. The seed of the lab's random generator: the same
+            sequence, rate and seed always give the same read.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 4294967295
       requestBody:
         required: true
         content:
@@ -359,12 +382,6 @@ paths:
         the lab can safely repeat a call whose answer it did not receive.
       security:
         - labToken: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/LabJobCompletion"
       responses:
         "204":
           description: The job is done.
@@ -562,6 +579,7 @@ components:
         - package_id
         - status
         - error_rate
+        - read_seed
         - failure_reason
         - created_at
         - finished_at
@@ -580,6 +598,11 @@ components:
           minimum: 0
           maximum: 1
           description: The share of wrong letters the lab reported for its read (0.01 is 1%).
+        read_seed:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 4294967295
+          description: The seed the lab reported for its read. With the rate, it makes the read reproducible.
         failure_reason:
           type: [string, "null"]
           description: Why it failed. Null unless the status is `failed`.
@@ -626,16 +649,6 @@ components:
         claimed_at:
           type: string
           format: date-time
-
-    LabJobCompletion:
-      type: object
-      description: Optional facts about how the job went.
-      properties:
-        error_rate:
-          type: number
-          minimum: 0
-          maximum: 1
-          description: For a read job, the share of wrong letters in the read (0.01 is 1%).
 
     LabJobFailure:
       type: object

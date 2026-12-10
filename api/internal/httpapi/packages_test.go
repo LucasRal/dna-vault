@@ -72,13 +72,18 @@ type fakeStore struct {
 	failedReasons map[string]string
 	readsKeys     map[string]string
 	needReads     bool // answer like the real store: no complete without reads
+	readInfo      *store.ReadInfo
+	designRefusal error
 }
 
-func (f *fakeStore) CheckLabJobClaimed(_ context.Context, jobID string) error {
-	return f.heldByLab(jobID)
+func (f *fakeStore) LabJobKind(_ context.Context, jobID string) (string, error) {
+	if err := f.heldByLab(jobID); err != nil {
+		return "", err
+	}
+	return f.claimed[jobID].Kind, nil
 }
 
-func (f *fakeStore) SetLabJobReads(_ context.Context, jobID, key string) error {
+func (f *fakeStore) SetLabJobReads(_ context.Context, jobID, key string, read *store.ReadInfo) error {
 	if err := f.heldByLab(jobID); err != nil {
 		return err
 	}
@@ -86,7 +91,25 @@ func (f *fakeStore) SetLabJobReads(_ context.Context, jobID, key string) error {
 		f.readsKeys = map[string]string{}
 	}
 	f.readsKeys[jobID] = key
+	f.readInfo = read
 	return nil
+}
+
+func (f *fakeStore) RequestRecovery(_ context.Context, owner, id string) (store.Recovery, error) {
+	for i, p := range f.packages {
+		if p.Owner != owner || p.ID != id {
+			continue
+		}
+		if p.Status != "vaulted" && p.Status != "restored" {
+			return store.Recovery{}, &store.PackageStatusError{Status: p.Status}
+		}
+		f.packages[i].Status = "recovery_requested"
+		return store.Recovery{
+			ID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PackageID: id, Status: "requested",
+			CreatedAt: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC),
+		}, nil
+	}
+	return store.Recovery{}, store.ErrNotFound
 }
 
 func (f *fakeStore) ClaimLabJob(context.Context) (store.LabJob, error) {
@@ -119,6 +142,9 @@ func (f *fakeStore) heldByLab(jobID string) error {
 func (f *fakeStore) LabJobDesignKey(_ context.Context, jobID string) (string, error) {
 	if err := f.heldByLab(jobID); err != nil {
 		return "", err
+	}
+	if f.designRefusal != nil {
+		return "", f.designRefusal
 	}
 	return f.designKeys[jobID], nil
 }

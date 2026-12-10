@@ -1,5 +1,0 @@
-# Files the image build does not need.
-*.md
-*_test.go
-Dockerfile
-.dockerignore

@@ -113,7 +113,7 @@ func TestCompletingTheWriteJobMovesThePackageToWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.SetLabJobReads(ctx, job.ID, "reads/"+job.ID+".fasta"); err != nil {
+	if err := st.SetLabJobReads(ctx, job.ID, "reads/"+job.ID+".fasta", nil); err != nil {
 		t.Fatalf("SetLabJobReads failed: %v", err)
 	}
 	if err := st.CompleteLabJob(ctx, job.ID); err != nil {
@@ -199,22 +199,22 @@ func TestReadsAreRecordedOnlyForAJobTheLabHolds(t *testing.T) {
 
 	// Before the claim: refused, both the check and the recording.
 	var statusErr *JobStatusError
-	if err := st.CheckLabJobClaimed(ctx, writeJob); !errors.As(err, &statusErr) {
-		t.Errorf("CheckLabJobClaimed before the claim: err = %v, want a JobStatusError", err)
+	if _, err := st.LabJobKind(ctx, writeJob); !errors.As(err, &statusErr) {
+		t.Errorf("LabJobKind before the claim: err = %v, want a JobStatusError", err)
 	}
-	if err := st.SetLabJobReads(ctx, writeJob, "reads/x"); !errors.As(err, &statusErr) {
+	if err := st.SetLabJobReads(ctx, writeJob, "reads/x", nil); !errors.As(err, &statusErr) {
 		t.Errorf("SetLabJobReads before the claim: err = %v, want a JobStatusError", err)
 	}
 
 	if _, err := st.ClaimLabJob(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CheckLabJobClaimed(ctx, writeJob); err != nil {
-		t.Errorf("CheckLabJobClaimed after the claim: %v", err)
+	if kind, err := st.LabJobKind(ctx, writeJob); err != nil || kind != "write" {
+		t.Errorf("LabJobKind after the claim: %q, %v; want write", kind, err)
 	}
 	// Sending twice replaces: one key, and the package has not moved.
 	for range 2 {
-		if err := st.SetLabJobReads(ctx, writeJob, "reads/"+writeJob+".fasta"); err != nil {
+		if err := st.SetLabJobReads(ctx, writeJob, "reads/"+writeJob+".fasta", nil); err != nil {
 			t.Fatalf("SetLabJobReads failed: %v", err)
 		}
 	}
