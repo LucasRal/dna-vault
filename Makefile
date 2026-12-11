@@ -7,7 +7,7 @@ GO_MODULES := api lab
 # same rules. npx downloads it on first use and keeps it in npm's cache.
 OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
-.PHONY: test test-integration lint fmt e2e
+.PHONY: test test-integration lint fmt e2e e2e-ui
 
 # The portal's dependencies. This target is a real folder, so make runs
 # `npm ci` only when it is missing or older than the lock file.
@@ -52,3 +52,7 @@ fmt:
 
 e2e:
 	./scripts/e2e.sh
+
+# The same stack, checked through its two pages in a real browser.
+e2e-ui: portal/node_modules
+	./scripts/e2e-ui.sh

@@ -7,3 +7,8 @@ coverage
 **/*.test.ts
 README.md
 AGENTS.md
+**/*.test.tsx
+e2e
+playwright.config.ts
+test-results
+src/test

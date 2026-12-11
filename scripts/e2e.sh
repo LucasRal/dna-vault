@@ -8,8 +8,8 @@
 # request, the lab's approved noisy read, the decode and the download at 1%
 # errors, the clean failure at 4%, and a second successful recovery. The last
 # steps check the portal's server side (block D5): its page and its upload
-# route. The encryption itself runs in a browser and is covered by the
-# portal's unit tests. The very last step waits for the failed packages'
+# routes. What happens in a browser (encryption, decryption, the two pages)
+# is covered by the portal's unit tests and by `make e2e-ui`. The very last step waits for the failed packages'
 # retention (2 minutes here) and checks that their files are then deleted.
 #
 # It runs as its own Compose project on its own ports, so it never touches
@@ -565,6 +565,22 @@ STATUS="$(curl -sS -o "$WORK/again.json" -w '%{http_code}' -X POST \
 [ "$STATUS" = 409 ] || fail "a second upload with the same id answered $STATUS, want 409"
 grep -q '"code":"id_taken"' "$WORK/again.json" || fail "unexpected error: $(cat "$WORK/again.json")"
 echo "page 200; upload through the portal 201 with id $ID4; the same id again 409"
+
+step "The portal's routes show the package and its audit trail, with no token from the browser"
+grep -q "\"id\":\"$ID4\"" <(curl -sS "$PORTAL/api/packages") || fail "the list through the portal does not show the package"
+grep -q '"status":"' <(curl -sS "$PORTAL/api/packages/$ID4") || fail "the package through the portal has no status"
+curl -sS "$PORTAL/api/packages/$ID4/events" > "$WORK/events.json"
+grep -q '"action":"package.uploaded"' "$WORK/events.json" || fail "the audit trail does not start with the upload: $(cat "$WORK/events.json")"
+grep -q '"events":\[\]' <(curl -sS -H "$AUTH" "$API/packages/$ID4/events") && fail "the API returned no events for the package"
+# An id that is not a UUID is refused by the portal itself.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/api/packages/not-an-id/events")"
+[ "$STATUS" = 400 ] || fail "a bad id through the portal answered $STATUS, want 400"
+# A package that is not restored has nothing to download.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/api/packages/$ID4/download")"
+[ "$STATUS" = 409 ] || fail "downloading a package that is not restored answered $STATUS, want 409"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/packages/$ID4")"
+[ "$STATUS" = 200 ] || fail "the package's page answered $STATUS"
+echo "list, package, events and page answer; a bad id 400; no download for a package that is not restored"
 
 step "The customer token is nowhere in what the portal sends to browsers"
 # Every file the portal can serve to a browser: the page and its scripts.
