@@ -271,6 +271,12 @@ func holdsJob(ctx context.Context, tx pgx.Tx, jobID, worker string) error {
 // then the job fails, and with it its package, or, for a decode job, its
 // recovery request (the package returns to vaulted).
 //
+// ONE EXCEPTION: the job of a VERIFIED package is requeued for ever. Once
+// verified_at is set, the worker may have started deleting the platform's
+// copies, so the vault may hold the only one. Giving up there would mark a
+// good, stored sequence as failed. What is left to do is a purge, which is
+// safe to repeat, so it is repeated until it succeeds.
+//
 // It returns how many were requeued and how many failed.
 func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter time.Duration, maxAttempts int) (requeued, failed int, err error) {
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
@@ -282,11 +288,13 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		// matter if the workers' clocks disagree. SKIP LOCKED again: if another
 		// worker is already handling a row, leave it to them.
 		rows, err := tx.Query(ctx, `
-			SELECT id::text, package_id::text, attempts, recovery_request_id::text FROM jobs
-			WHERE status = 'claimed' AND kind = ANY($1)
-			  AND claimed_at < now() - $2 * interval '1 second'
-			ORDER BY claimed_at
-			FOR UPDATE SKIP LOCKED`,
+			SELECT j.id::text, j.package_id::text, j.attempts, j.recovery_request_id::text,
+			       p.verified_at IS NOT NULL AND p.status = 'written'
+			FROM jobs j JOIN packages p ON p.id = j.package_id
+			WHERE j.status = 'claimed' AND j.kind = ANY($1)
+			  AND j.claimed_at < now() - $2 * interval '1 second'
+			ORDER BY j.claimed_at
+			FOR UPDATE OF j SKIP LOCKED`,
 			kinds, staleAfter.Seconds())
 		if err != nil {
 			return fmt.Errorf("find stale jobs: %w", err)
@@ -295,13 +303,14 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 			id, packageID string
 			attempts      int
 			recoveryID    *string
+			purging       bool // its package is verified: only the purge is left
 		}
 		// pgx.CollectRows reads every row into a slice and closes the result.
 		// The result must be fully read before the same connection can run
 		// the updates below.
 		stale, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (staleJob, error) {
 			var j staleJob
-			err := row.Scan(&j.id, &j.packageID, &j.attempts, &j.recoveryID)
+			err := row.Scan(&j.id, &j.packageID, &j.attempts, &j.recoveryID, &j.purging)
 			return j, err
 		})
 		if err != nil {
@@ -311,7 +320,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		for _, job := range stale {
 			detail := map[string]any{"job_id": job.id, "attempts": job.attempts}
 
-			if job.attempts < maxAttempts {
+			if job.attempts < maxAttempts || job.purging {
 				_, err := tx.Exec(ctx, `
 					UPDATE jobs SET status = 'queued', claimed_by = NULL, claimed_at = NULL
 					WHERE id = $1`, job.id)
@@ -397,12 +406,19 @@ func movePackage(ctx context.Context, tx pgx.Tx, packageID string, to status.Sta
 	// FOR UPDATE locks the row: nobody else can change the status between our
 	// reading it and our writing it.
 	var current string
-	err := tx.QueryRow(ctx, `SELECT status FROM packages WHERE id = $1 FOR UPDATE`, packageID).Scan(&current)
+	var verified bool
+	err := tx.QueryRow(ctx, `SELECT status, verified_at IS NOT NULL FROM packages WHERE id = $1 FOR UPDATE`, packageID).Scan(&current, &verified)
 	if err != nil {
 		return fmt.Errorf("read package status: %w", err)
 	}
 	if !status.CanMove(status.Status(current), to) {
 		return fmt.Errorf("package %s cannot move from %s to %s", packageID, current, to)
+	}
+	// A verified package never fails: see RequeueStaleJobs. Checked here so
+	// that every path to "failed" passes through it; the database has a
+	// CHECK constraint saying the same.
+	if to == status.Failed && verified {
+		return fmt.Errorf("package %s is verified: it cannot be failed", packageID)
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE packages SET status = $2, failure_reason = $3, updated_at = now()
