@@ -1,0 +1,9 @@
+# Keep the build context small, and keep local settings out of the image.
+node_modules
+.next
+.env*
+coverage
+*.tsbuildinfo
+**/*.test.ts
+README.md
+AGENTS.md

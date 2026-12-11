@@ -130,6 +130,28 @@ services:
       retries: 10
       start_period: 5s
 
+  # The customer's web page. Files are encrypted in the browser; this server
+  # only passes encrypted bytes on to the api, adding the customer token.
+  portal:
+    build: ./portal
+    environment:
+      # Where the portal's SERVER finds the api, inside the Docker network.
+      # The browser never calls the api itself.
+      API_URL: http://api:8080
+      # Stays on the portal's server; it is never sent to the browser.
+      CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:-dev-customer-token}
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
 volumes:
   postgres-data:
   objectstore-data:
