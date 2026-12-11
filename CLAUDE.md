@@ -44,6 +44,9 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
 | `make e2e-ui` | Runs `scripts/e2e-ui.sh`: starts the stack and drives the portal and the operator page in a real browser (Playwright, `portal/e2e/`) |
+| `make demo` | Runs `scripts/demo.sh`: removes this project's containers and volumes, builds, starts, waits for health, writes `/tmp/demo-10k.bin` and `/tmp/demo-100k.bin`, prints the addresses and the operator login |
+| `make demo-check` | `make demo`, then the browser test against that running stack |
+| `scripts/name-check.sh` | Searches tracked files, git history and built images for the words in `.forbidden-words` (yours, gitignored); `make lint` runs it when that file exists. It never prints the words |
 | `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker, the lab and the portal (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
