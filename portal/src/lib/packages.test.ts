@@ -59,7 +59,9 @@ describe("recoveryView", () => {
     const view = recoveryView(failedRecoveryPackage());
     expect(view).toMatchObject({
       state: "failed",
-      reason: "The read is too damaged: 445 of 524 blocks could not be repaired.",
+      // The platform ends its reason with "Nothing was delivered." The card
+      // says that itself, once, so the reason is shown without it.
+      reason: "The read had too many errors: 445 of 524 blocks could not be repaired.",
       errorRate: 0.04,
       report: { blocks: 524, failed_blocks: 445 },
     });
@@ -113,6 +115,12 @@ describe("timeline", () => {
     expect(asked.title).toBe("File asked back");
     expect(read.note).toBe("4% read errors, seed 42");
     expect(failed).toMatchObject({ tone: "problem", note: "445 of 524 blocks could not be repaired." });
+  });
+
+  it("does not say 'nothing delivered' twice on one line", () => {
+    const [failed] = timeline([event(1, "recovery.failed", { reason: "The read could not be decoded. Nothing was delivered." })]);
+    expect(failed.title).toBe("Recovery failed: nothing delivered");
+    expect(failed.note).toBe("The read could not be decoded.");
   });
 
   it("shows an event it does not know by its name, never hides it", () => {

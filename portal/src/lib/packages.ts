@@ -178,6 +178,15 @@ export type RecoveryView =
     }
   | { state: "failed"; reason: string; errorRate: number | null; seed: number | null; report: DecodeReport | null };
 
+/**
+ * The platform ends the reason of a failed recovery with "Nothing was
+ * delivered." The screen says that itself, once and prominently, so the
+ * reason is shown without that last sentence.
+ */
+export function withoutDeliveredNote(reason: string): string {
+  return reason.replace(/\s*Nothing was delivered\.?\s*$/i, "");
+}
+
 export function recoveryView(pkg: Package): RecoveryView {
   const r = pkg.latest_recovery;
   if (!r) return { state: "none" };
@@ -203,7 +212,7 @@ export function recoveryView(pkg: Package): RecoveryView {
     case "failed":
       return {
         state: "failed",
-        reason: r.failure_reason ?? "The recovery failed.",
+        reason: withoutDeliveredNote(r.failure_reason ?? "The recovery failed."),
         errorRate: r.error_rate,
         seed: r.read_seed,
         report: r.report,
@@ -251,7 +260,11 @@ const STEPS: Record<string, Describe> = {
       return count(report?.corrected_bytes) ? `${count(report?.corrected_bytes)} wrong bytes corrected` : undefined;
     },
   },
-  "recovery.failed": { title: "Recovery failed: nothing delivered", tone: "problem", note: (d) => text(d.reason) },
+  "recovery.failed": {
+    title: "Recovery failed: nothing delivered",
+    tone: "problem",
+    note: (d) => (text(d.reason) ? withoutDeliveredNote(text(d.reason)!) : undefined),
+  },
   "recovery.downloaded": { title: "Downloaded; platform copy deleted" },
   "recovery.expired": { title: "Not downloaded in time; platform copy deleted", tone: "info" },
 };

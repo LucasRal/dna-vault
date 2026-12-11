@@ -37,6 +37,14 @@ describe("RecoveryCard", () => {
     expect(screen.getByText(/nothing was delivered/i)).toBeTruthy();
   });
 
+  it("says 'Nothing was delivered' exactly once, though the platform's reason says it too", () => {
+    const { container } = render(<RecoveryCard pkg={failedRecoveryPackage()} />);
+
+    expect(container.textContent?.match(/nothing was delivered/gi)).toHaveLength(1);
+    // The reason itself is still there, whole.
+    expect(screen.getByRole("alert").textContent).toContain("445 of 524 blocks could not be repaired.");
+  });
+
   it("renders its children (the download) for a restored file, never for a failed one", () => {
     const download = <button>Download and decrypt</button>;
 

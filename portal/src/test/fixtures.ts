@@ -61,7 +61,8 @@ export const failedRecoveryPackage = () =>
       error_rate: 0.04,
       read_seed: 42,
       report: BAD_REPORT,
-      failure_reason: "The read is too damaged: 445 of 524 blocks could not be repaired.",
+      // The platform's own sentence, as the worker writes it.
+      failure_reason: "The read had too many errors: 445 of 524 blocks could not be repaired. Nothing was delivered.",
       finished_at: "2026-12-14T09:07:00Z",
     }),
   });

@@ -177,7 +177,9 @@ test("store a file, recover it at 1%, and get nothing at 4%", async ({ browser }
     await expect(card.getByRole("alert")).toContainText("could not be repaired");
     await expect(card.getByTestId("error-rate")).toHaveText("4%");
     await expect(card.getByTestId("blocks")).toContainText("beyond repair");
-    await expect(card).toContainText("Nothing was delivered");
+    // Said once: by the card, not a second time inside the platform's reason.
+    await expect(card.getByText(/nothing was delivered/i)).toHaveCount(1);
+    expect((await card.innerText()).match(/nothing was delivered/gi)).toHaveLength(1);
 
     // Nothing on the page offers a download...
     await expect(card.getByLabel(/key file/)).toHaveCount(0);
