@@ -18,3 +18,7 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# Your list of words that must not appear in the project (rule 6). Read only
+# by scripts/name-check.sh; never committed.
+.forbidden-words
