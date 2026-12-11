@@ -168,6 +168,33 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /packages/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    get:
+      tags: [packages]
+      operationId: listPackageEvents
+      summary: See what happened to a package
+      description: |
+        Returns the package's audit events, oldest first: who did what, and
+        when. The trail outlives the purge, so it still tells the whole story
+        of a vaulted package. The portal draws its timeline from it.
+      security:
+        - customerToken: []
+      responses:
+        "200":
+          description: The events, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /packages/{id}/design-preview:
     parameters:
       - $ref: "#/components/parameters/PackageId"
@@ -616,6 +643,38 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Package"
+
+    Event:
+      type: object
+      description: One line of the audit trail.
+      required: [id, actor, action, detail, created_at]
+      properties:
+        id:
+          type: integer
+          description: A counter. Events are ordered by it.
+        actor:
+          type: string
+          description: Who acted, for example `customer:demo`, `worker` or `lab`.
+        action:
+          type: string
+          description: What happened, as a short name.
+          examples: [package.uploaded, package.vaulted, recovery.failed]
+        detail:
+          type: object
+          additionalProperties: true
+          description: Extra facts (a count, a rate, a reason). Never file content.
+        created_at:
+          type: string
+          format: date-time
+
+    EventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
 
     RecoveryRequest:
       type: object

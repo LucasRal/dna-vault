@@ -27,6 +27,7 @@ type PackageStore interface {
 	CreatePackage(ctx context.Context, p store.NewPackage) (store.Package, error)
 	ListPackages(ctx context.Context, owner string) ([]store.Package, error)
 	GetPackage(ctx context.Context, owner, id string) (store.Package, error)
+	PackageEvents(ctx context.Context, owner, id string) ([]store.Event, error)
 	RequestRecovery(ctx context.Context, owner, id string) (store.Recovery, error)
 	RestoredFile(ctx context.Context, owner, id string) (store.RestoredFile, error)
 	FinishDownload(ctx context.Context, recoveryID string) error
@@ -102,6 +103,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	packages.POST("", h.upload)
 	packages.GET("", h.list)
 	packages.GET("/:id", h.get)
+	packages.GET("/:id/events", h.events)
 	packages.GET("/:id/design-preview", h.designPreview)
 	packages.POST("/:id/recovery", h.requestRecovery)
 	packages.GET("/:id/download", h.download)

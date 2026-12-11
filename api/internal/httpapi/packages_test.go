@@ -62,6 +62,7 @@ func (f *fakeObjects) Delete(_ context.Context, key string) error {
 
 // fakeStore stands in for the database.
 type fakeStore struct {
+	events    map[string][]store.Event // by package id
 	packages  []store.Package
 	created   []store.NewPackage
 	createErr error
@@ -231,6 +232,13 @@ func (f *fakeStore) CreatePackage(_ context.Context, p store.NewPackage) (store.
 	}
 	f.packages = append(f.packages, pkg)
 	return pkg, nil
+}
+
+func (f *fakeStore) PackageEvents(ctx context.Context, owner, id string) ([]store.Event, error) {
+	if _, err := f.GetPackage(ctx, owner, id); err != nil {
+		return nil, err
+	}
+	return f.events[id], nil
 }
 
 func (f *fakeStore) ListPackages(_ context.Context, owner string) ([]store.Package, error) {
