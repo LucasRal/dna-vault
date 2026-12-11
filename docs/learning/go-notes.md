@@ -764,3 +764,24 @@ packages:
 ```
 
 First seen: `deleteFailedPackages` in `api/internal/worker/decode.go`.
+
+## `json.RawMessage`: JSON passed through untouched
+
+An audit event's detail is stored as JSON in PostgreSQL and sent as JSON to
+the portal. Decoding it into Go values only to encode it again would be
+wasted work, and would need a type for every kind of detail.
+`json.RawMessage` is a `[]byte` that the JSON encoder writes as it is:
+
+```go
+type Event struct {
+	Action string
+	Detail json.RawMessage // already JSON; sent unchanged
+}
+```
+
+Also here: `make([]eventJSON, 0, len(events))` gives an empty slice that is
+not nil. A nil slice is encoded as `null`, an empty one as `[]`, and a client
+that loops over the list wants `[]`.
+
+First seen: `api/internal/store/events.go`, `api/internal/httpapi/events.go`
+(lesson 5.2).

@@ -43,6 +43,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, validates `api/openapi.yaml`, and runs `tsc` and `eslint` on the portal |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
+| `make e2e-ui` | Runs `scripts/e2e-ui.sh`: starts the stack and drives the portal and the operator page in a real browser (Playwright, `portal/e2e/`) |
 | `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker, the lab and the portal (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
