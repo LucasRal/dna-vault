@@ -144,6 +144,36 @@ func toStoreReport(report *codec.Report) *store.DecodeReport {
 func (w *Worker) cleanUp(ctx context.Context) {
 	w.deleteFinishedReads(ctx)
 	w.deleteExpiredRestores(ctx)
+	w.deleteFailedPackages(ctx)
+}
+
+// deleteFailedPackages deletes the files of packages that have been failed
+// for longer than FAILED_RETENTION: the upload, the design and the lab's read.
+// A missing object counts as deleted. The record is written only once every
+// delete of the package was confirmed; otherwise the package stays on the
+// list and the next tick starts it again.
+func (w *Worker) deleteFailedPackages(ctx context.Context) {
+	due, err := w.Jobs.FailedToPurge(ctx, w.FailedRetention)
+	if err != nil {
+		slog.Error("could not list failed packages to clean up", "error", err)
+		return
+	}
+	// GO (labels): `continue packages` jumps to the next round of the OUTER
+	// loop, from inside the inner one.
+packages:
+	for _, failed := range due {
+		for _, key := range failed.Keys {
+			if err := w.Objects.Delete(ctx, key); err != nil {
+				slog.Error("could not delete a failed package's file", "package", failed.PackageID, "key", key, "error", err)
+				continue packages
+			}
+		}
+		if err := w.Jobs.PurgeFailed(ctx, failed.PackageID); err != nil {
+			slog.Error("could not record a failed package's clean-up", "package", failed.PackageID, "error", err)
+			continue
+		}
+		slog.Info("failed package cleaned up", "package", failed.PackageID, "files", len(failed.Keys))
+	}
 }
 
 // deleteFinishedReads deletes the reads of recovery requests that are over.

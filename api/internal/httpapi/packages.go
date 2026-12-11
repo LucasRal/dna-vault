@@ -211,7 +211,11 @@ func (h *handlers) designPreview(c *gin.Context) {
 	// exist yet. The two get different answers, so the portal can explain.
 	if pkg.DesignKey == nil {
 		if pkg.PurgedAt != nil {
-			writeError(c, http.StatusGone, "design_purged", "The design was deleted when the package was vaulted.")
+			message := "The design was deleted when the package was vaulted."
+			if pkg.Status == "failed" {
+				message = "The design was deleted: the package failed, and its files are kept only for a limited time."
+			}
+			writeError(c, http.StatusGone, "design_purged", message)
 			return
 		}
 		writeError(c, http.StatusConflict, "invalid_status",

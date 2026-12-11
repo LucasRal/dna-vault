@@ -105,8 +105,10 @@ type WorkerConfig struct {
 	PollInterval time.Duration // how often to look for work
 	StaleAfter   time.Duration // a claim older than this is abandoned
 	RestoreTTL   time.Duration // how long a restored file waits to be downloaded
-	MaxAttempts  int           // a job abandoned this many times fails
-	WorkerName   string        // written on claimed jobs
+	// How long a failed package keeps its files before they are deleted.
+	FailedRetention time.Duration
+	MaxAttempts     int    // a job abandoned this many times fails
+	WorkerName      string // written on claimed jobs
 }
 
 // LoadWorker builds a WorkerConfig the same way Load does for the API.
@@ -152,6 +154,7 @@ func LoadWorker(getenv func(string) string) (WorkerConfig, error) {
 		{"POLL_INTERVAL", "1s", &cfg.PollInterval},
 		{"STALE_AFTER", "5m", &cfg.StaleAfter},
 		{"RESTORE_TTL", "1h", &cfg.RestoreTTL},
+		{"FAILED_RETENTION", "24h", &cfg.FailedRetention},
 	}
 	for _, d := range durations {
 		value, err := time.ParseDuration(valueOr(getenv(d.name), d.fallback))

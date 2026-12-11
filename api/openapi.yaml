@@ -593,7 +593,9 @@ components:
         purged_at:
           type: [string, "null"]
           format: date-time
-          description: When the platform deleted its copies. Null until vaulted.
+          description: >-
+            When the platform deleted its copies: at vaulting, or, for a failed
+            package, once its retention is over. Null until then.
         latest_recovery:
           description: The most recent recovery request, or null if there is none.
           oneOf:

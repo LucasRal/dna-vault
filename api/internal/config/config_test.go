@@ -107,6 +107,9 @@ func TestLoadWorkerAppliesDefaults(t *testing.T) {
 	if cfg.RestoreTTL != time.Hour {
 		t.Errorf("default RESTORE_TTL = %v, want 1h", cfg.RestoreTTL)
 	}
+	if cfg.FailedRetention != 24*time.Hour {
+		t.Errorf("default FAILED_RETENTION = %v, want 24h", cfg.FailedRetention)
+	}
 	if cfg.MaxAttempts != 3 || cfg.CodecPath != "codec" || cfg.WorkerName == "" {
 		t.Errorf("defaults: attempts %d, codec %q, name %q", cfg.MaxAttempts, cfg.CodecPath, cfg.WorkerName)
 	}

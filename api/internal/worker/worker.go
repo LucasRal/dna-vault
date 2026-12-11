@@ -40,6 +40,8 @@ type JobStore interface {
 	ForgetReads(ctx context.Context, key string) error
 	ExpiredRestores(ctx context.Context) ([]store.ExpiredRestore, error)
 	ExpireRestore(ctx context.Context, recoveryID string) error
+	FailedToPurge(ctx context.Context, retention time.Duration) ([]store.FailedPackage, error)
+	PurgeFailed(ctx context.Context, packageID string) error
 }
 
 // ObjectStore is what the worker needs from the object store.
@@ -69,6 +71,8 @@ type Worker struct {
 	MaxAttempts int           // a job claimed this many times and abandoned fails
 	JobTimeout  time.Duration // the longest one job may take, start to finish
 	RestoreTTL  time.Duration // how long a restored file waits to be downloaded
+	// How long a failed package keeps its files before they are deleted.
+	FailedRetention time.Duration
 }
 
 // Run looks for work on a timer until ctx is cancelled, then returns nil.

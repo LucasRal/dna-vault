@@ -67,8 +67,9 @@ func run() error {
 		MaxAttempts: cfg.MaxAttempts,
 		// Download, codec run and upload together get a little more than
 		// the codec alone.
-		JobTimeout: cfg.CodecTimeout + time.Minute,
-		RestoreTTL: cfg.RestoreTTL,
+		JobTimeout:      cfg.CodecTimeout + time.Minute,
+		RestoreTTL:      cfg.RestoreTTL,
+		FailedRetention: cfg.FailedRetention,
 	}
 	return w.Run(ctx)
 }

@@ -38,6 +38,20 @@ type fakeJobs struct {
 	completeDecodeErr error
 	finishedReads     []string               // reads whose recovery is over
 	expired           []store.ExpiredRestore // restored files past their time
+
+	failedDue      []store.FailedPackage // failed packages past their retention
+	askedRetention time.Duration
+}
+
+func (f *fakeJobs) FailedToPurge(_ context.Context, retention time.Duration) ([]store.FailedPackage, error) {
+	f.askedRetention = retention
+	return f.failedDue, nil
+}
+
+func (f *fakeJobs) PurgeFailed(_ context.Context, packageID string) error {
+	f.failedDue = nil
+	f.log("purged " + packageID)
+	return nil
 }
 
 func (f *fakeJobs) CompleteDecode(_ context.Context, r store.DecodeResult) error {

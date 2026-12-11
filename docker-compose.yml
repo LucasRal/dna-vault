@@ -92,6 +92,7 @@ services:
       CODEC_TIMEOUT: ${CODEC_TIMEOUT:-2m}
       # How long a restored file waits for its download before it is deleted.
       RESTORE_TTL: ${RESTORE_TTL:-1h}
+      FAILED_RETENTION: ${FAILED_RETENTION:-24h}
     depends_on:
       # The api applies the migrations at start-up; the worker waits for it,
       # so the tables exist before its first query.
