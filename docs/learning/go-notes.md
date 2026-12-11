@@ -723,3 +723,44 @@ other package.
 
 First seen: `upload` in `api/internal/httpapi/packages.go`, `CreatePackage` in
 `api/internal/store/store.go` (lesson 5.1).
+
+## A rule in two places: the code and the database
+
+"A verified package never fails" is enforced twice:
+
+- in Go, `movePackage` refuses the move to `failed` when `verified_at` is
+  set, and `RequeueStaleJobs` requeues such a job whatever its attempt count;
+- in PostgreSQL, a `CHECK` constraint refuses a row that is both `failed` and
+  verified.
+
+The code gives a clear error and the right behaviour (retry). The constraint
+costs one line and holds even for code written later that forgets the rule,
+or for a manual `UPDATE`. For a rule whose breach loses track of a stored
+file, both are worth having.
+
+Also new in the same query: `FOR UPDATE OF j SKIP LOCKED`. With a `JOIN`,
+plain `FOR UPDATE` locks the rows of every table in the query; `OF j` locks
+only the jobs.
+
+First seen: `api/migrations/00006_verified_never_fails.sql`,
+`RequeueStaleJobs` in `api/internal/store/jobs.go` (fix after lesson 5.1).
+
+## Labels: `continue` for the outer loop
+
+`continue` moves on to the next round of the innermost loop. To skip the rest
+of an OUTER loop's round from inside an inner one, name the outer loop with a
+label and write `continue label`:
+
+```go
+packages:
+	for _, failed := range due {
+		for _, key := range failed.Keys {
+			if err := w.Objects.Delete(ctx, key); err != nil {
+				continue packages // this package is not recorded as purged
+			}
+		}
+		// reached only if every delete worked
+	}
+```
+
+First seen: `deleteFailedPackages` in `api/internal/worker/decode.go`.

@@ -192,7 +192,12 @@ This changes one thing from the earlier day plan: the lab and recovery move ahea
 5. **Purge.** The API deletes the file and design from the object store. Only metadata remains.
 6. **Recover.** On customer request and operator approval, the lab reads the sequence with injected errors, the codec repairs them, and the browser decrypts.
 
-Package statuses: `uploaded`, `encoded`, `awaiting_write`, `written`, `vaulted`, `recovery_requested`, `restored`, or `failed` at any step.
+Package statuses: `uploaded`, `encoded`, `awaiting_write`, `written`, `vaulted`, `recovery_requested`, `restored`, or `failed` at any step before the check passes.
+
+Two rules about failure:
+
+- **A verified package never fails.** Once the read-back is confirmed, the platform starts deleting its copies, so the vault may hold the only one. If the purge is interrupted, it is retried without limit until the package is `vaulted`. The database refuses `failed` for a verified package.
+- **Failed packages are cleaned up after `FAILED_RETENTION` (24 hours by default).** Until then the upload, the design and the read stay, to look into the failure. Then the worker deletes them, sets `purged_at` and records a `package.purged` audit event. The package stays `failed`, with its reason. The rule is the same for every failure: at encoding, on the operator's rejection, or at verification.
 
 Tables: `packages`, `jobs`, `recovery_requests`, `audit_events`. Users come from the identity provider (or a fixed demo user when login is cut).
 

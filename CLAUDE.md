@@ -25,6 +25,9 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 - A recovered file waits on the platform only until it is downloaded once, or
   for `RESTORE_TTL` (1 hour by default); then the copy is deleted and the
   package is `vaulted` again.
+- A package whose read-back was verified never becomes `failed`: its purge is
+  retried until it is `vaulted`. A failed package keeps its files for
+  `FAILED_RETENTION` (24 hours by default), then the worker deletes them.
 - Every arrow into the lab starts from the lab: it pulls its jobs from the API.
   The API holds no address for the lab; `api/internal/config/rule2_test.go`
   fails if one appears. The lab (`lab/`, its own Go module, standard library
