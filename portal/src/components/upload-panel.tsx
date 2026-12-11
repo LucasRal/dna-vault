@@ -1,12 +1,13 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, FileKey2, Lock, TriangleAlert, Upload } from "lucide-react";
+import Link from "next/link";
 import { useRef, useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatBytes, saveFile } from "@/lib/save-file";
 import { type PreparedUpload, prepareUpload, uploadPackage } from "@/lib/upload";
@@ -36,7 +37,12 @@ export function UploadPanel() {
   // Step 3: send the encrypted bytes. The key is not an input of this call.
   // (Written as an arrow function: useMutation passes a second argument,
   // which must not be taken for uploadPackage's optional `fetcher`.)
-  const upload = useMutation({ mutationFn: (ready: PreparedUpload) => uploadPackage(ready) });
+  const queryClient = useQueryClient();
+  const upload = useMutation({
+    mutationFn: (ready: PreparedUpload) => uploadPackage(ready),
+    // The list of packages on this page is now out of date.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["packages"] }),
+  });
   const uploaded = upload.data;
 
   function reset() {
@@ -78,10 +84,15 @@ export function UploadPanel() {
           />
           <KeyReminder />
           <div className="flex flex-wrap gap-2">
+            <Link href={`/packages/${uploaded.id}`} className={buttonVariants()}>
+              Follow this package
+            </Link>
             <Button variant="outline" onClick={() => saveKeyFile(prepared)}>
               <Download aria-hidden /> Save the key file again
             </Button>
-            <Button onClick={reset}>Upload another file</Button>
+            <Button variant="outline" onClick={reset}>
+              Upload another file
+            </Button>
           </div>
         </CardContent>
       </Card>

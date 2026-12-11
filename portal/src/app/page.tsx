@@ -1,16 +1,11 @@
+import { PackageList } from "@/components/package-list";
+import { SiteHeader } from "@/components/site-header";
 import { UploadPanel } from "@/components/upload-panel";
 
 export default function Home() {
   return (
     <div className="flex flex-1 flex-col">
-      <header className="border-b bg-card">
-        <div className="mx-auto flex w-full max-w-5xl items-center gap-3 px-6 py-4">
-          {/* eslint-disable-next-line @next/next/no-img-element -- a 400-byte inline mark; nothing to optimise */}
-          <img src="/icon.svg" alt="" className="size-7" />
-          <span className="text-base font-semibold tracking-tight">DNA vault</span>
-          <span className="ml-auto text-sm text-muted-foreground">Demo</span>
-        </div>
-      </header>
+      <SiteHeader />
 
       <main className="mx-auto grid w-full max-w-5xl flex-1 gap-10 px-6 py-10 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="space-y-6">
@@ -25,6 +20,10 @@ export default function Home() {
         </div>
 
         <aside className="space-y-6 text-sm lg:pt-24">
+          <section className="space-y-3">
+            <h2 className="text-base font-medium">Your packages</h2>
+            <PackageList />
+          </section>
           <section className="space-y-3">
             <h2 className="font-medium">What leaves this browser</h2>
             <ul className="space-y-2">
