@@ -6,7 +6,10 @@
 # upload, the encoding (block D2), the approved write to the lab's vault, the
 # read-back check and the purge (block D3), and the recovery (block D4): the
 # request, the lab's approved noisy read, the decode and the download at 1%
-# errors, the clean failure at 4%, and a second successful recovery.
+# errors, the clean failure at 4%, and a second successful recovery. The last
+# steps check the portal's server side (block D5): its page and its upload
+# route. The encryption itself runs in a browser and is covered by the
+# portal's unit tests.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -16,7 +19,7 @@ cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME=dna-vault-e2e
 export POSTGRES_USER=dnavault POSTGRES_PASSWORD=e2e-password POSTGRES_DB=dnavault
-export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080 LAB_PORT=28090
+export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080 LAB_PORT=28090 PORTAL_PORT=23000
 export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
 export CUSTOMER_TOKEN=e2e-customer-token MAX_UPLOAD_MB=1
 export LAB_TOKEN=e2e-lab-token OPERATOR_PASSWORD=e2e-operator-password LAB_POLL_INTERVAL=1s
@@ -24,6 +27,7 @@ export LAB_TOKEN=e2e-lab-token OPERATOR_PASSWORD=e2e-operator-password LAB_POLL_
 API="http://127.0.0.1:${API_PORT}"
 S3="http://127.0.0.1:${S3_PORT}"
 LAB="http://127.0.0.1:${LAB_PORT}"
+PORTAL="http://127.0.0.1:${PORTAL_PORT}"
 OPERATOR="operator:${OPERATOR_PASSWORD}"
 AUTH="Authorization: Bearer ${CUSTOMER_TOKEN}"
 WORK="$(mktemp -d)"
@@ -40,6 +44,8 @@ cleanup() {
         docker compose logs --tail 40 worker >&2 || true
         printf '\n-- lab logs --\n' >&2
         docker compose logs --tail 40 lab >&2 || true
+        printf '\n-- portal logs --\n' >&2
+        docker compose logs --tail 40 portal >&2 || true
     fi
     # Remove the containers AND the volumes of this e2e project.
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -51,7 +57,7 @@ trap cleanup EXIT
 # SHA-256 of a file as 64 hex characters, the same on macOS and Linux.
 sha256_of() { openssl dgst -sha256 -r "$1" | cut -d' ' -f1; }
 
-step "Start the stack (postgres, objectstore, api, worker, lab)"
+step "Start the stack (postgres, objectstore, api, worker, lab, portal)"
 docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 docker compose up --build --detach --wait
 
@@ -530,5 +536,40 @@ done
 [ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID3' AND action IN ('package.verified', 'package.purged', 'package.vaulted')")" = 0 ] \
     || fail "the audit trail says the failed package was verified or purged"
 echo "failed: the read-back decodes, but not to the uploaded file; all 3 objects kept"
+
+step "The portal serves its page, and its upload route adds the token by itself"
+STATUS="$(curl -sS -o "$WORK/page.html" -w '%{http_code}' "$PORTAL/")"
+[ "$STATUS" = 200 ] || fail "the portal page answered $STATUS"
+grep -q 'Store a file as DNA' "$WORK/page.html" || fail "the portal page does not show the upload screen"
+# What a browser would send: encrypted bytes, their checksum, an id of its
+# own choosing, and NO token.
+head -c 3000 /dev/urandom > "$WORK/fourth.bin"
+ID4="$(uuidgen | tr 'A-F' 'a-f')"
+STATUS="$(curl -sS -o "$WORK/fourth.json" -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/octet-stream' -H "X-Content-SHA256: $(sha256_of "$WORK/fourth.bin")" \
+    --data-binary "@$WORK/fourth.bin" "$PORTAL/api/packages?file_name=fourth.bin.enc&id=$ID4")"
+[ "$STATUS" = 201 ] || fail "the upload through the portal answered $STATUS: $(cat "$WORK/fourth.json")"
+grep -q "\"id\":\"$ID4\"" "$WORK/fourth.json" || fail "the package does not carry the id chosen by the browser: $(cat "$WORK/fourth.json")"
+grep -q "\"sha256\":\"$(sha256_of "$WORK/fourth.bin")\"" <(curl -sS -H "$AUTH" "$API/packages/$ID4") \
+    || fail "the platform does not hold the package uploaded through the portal"
+# The same id again is refused, and the first upload is left alone.
+STATUS="$(curl -sS -o "$WORK/again.json" -w '%{http_code}' -X POST \
+    -H "X-Content-SHA256: $(sha256_of "$WORK/fourth.bin")" \
+    --data-binary "@$WORK/fourth.bin" "$PORTAL/api/packages?file_name=fourth.bin.enc&id=$ID4")"
+[ "$STATUS" = 409 ] || fail "a second upload with the same id answered $STATUS, want 409"
+grep -q '"code":"id_taken"' "$WORK/again.json" || fail "unexpected error: $(cat "$WORK/again.json")"
+echo "page 200; upload through the portal 201 with id $ID4; the same id again 409"
+
+step "The customer token is nowhere in what the portal sends to browsers"
+# Every file the portal can serve to a browser: the page and its scripts.
+FOUND="$(docker compose exec -T portal sh -c "grep -rl -- '$CUSTOMER_TOKEN' /app/.next /app/server.js | wc -l" | tr -d '[:space:]')"
+[ "$FOUND" = 0 ] || fail "the customer token appears in $FOUND file(s) of the portal's build"
+! grep -q -- "$CUSTOMER_TOKEN" "$WORK/page.html" "$WORK/fourth.json" || fail "the customer token was sent to the browser"
+# And a forged token from the browser is not what reaches the platform.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer wrong-token' \
+    -H "X-Content-SHA256: $(sha256_of "$WORK/fourth.bin")" \
+    --data-binary "@$WORK/fourth.bin" "$PORTAL/api/packages?file_name=fifth.bin.enc")"
+[ "$STATUS" = 201 ] || fail "an upload with a forged Authorization header answered $STATUS, want 201 (the header is ignored)"
+echo "not in the page, not in its scripts, not in the answers; a forged header is ignored"
 
 printf '\ne2e passed\n'
