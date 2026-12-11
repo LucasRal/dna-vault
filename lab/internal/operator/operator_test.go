@@ -332,3 +332,35 @@ func TestAReadOutsideTheAllowedRangeIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestThePageRefreshesItsListsEveryThreeSeconds(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		`id="live"`,           // the part that is replaced
+		`data-refresh="3000"`, // how often, in milliseconds
+		`<script>`,            // the few lines that do it
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if strings.Contains(page, "does not refresh by itself") {
+		t.Errorf("the page still says it does not refresh by itself")
+	}
+}
+
+func TestTheRefreshRunsNoCodeFromOutside(t *testing.T) {
+	h, desk := newPage()
+	// A package id is text from the platform. Whatever it holds, the page has
+	// exactly one script: ours.
+	desk.waiting[0].Job.PackageID = `</section><script>alert(1)</script>`
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if n := strings.Count(page, "<script"); n != 1 {
+		t.Errorf("%d script tags in the page, want 1", n)
+	}
+}

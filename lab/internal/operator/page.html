@@ -38,6 +38,9 @@
      such as <script> is shown as those characters, never run. */}}
 {{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
 
+{{/* Everything inside #live is replaced every three seconds by the script
+     at the bottom of the page. */}}
+<div id="live" data-refresh="3000">
 <h2>Waiting for your decision ({{len .Waiting}})</h2>
 {{range .Waiting}}
 <section class="job">
@@ -72,7 +75,7 @@
   {{end}}
 </section>
 {{else}}
-<p class="empty">No job is waiting. This page does not refresh by itself: reload it to check again.</p>
+<p class="empty">No job is waiting. New jobs appear here by themselves.</p>
 {{end}}
 
 <h2>In the vault ({{len .Vault}})</h2>
@@ -86,5 +89,49 @@
 {{else}}
 <p class="empty">The vault is empty.</p>
 {{end}}
+</div>
+<p class="hint" id="refresh-note">This page checks for new jobs every 3 seconds.</p>
+
+<script>
+// Every three seconds: fetch this same page and swap in its #live part.
+//
+// It is the page the server already renders, so there is no second format to
+// keep in step, and every value in it was escaped by html/template. The
+// browser sends the operator's password by itself, as for any request to
+// this site. A decision is still only ever a form POST made by a click.
+(function () {
+  var live = document.getElementById("live");
+  var note = document.getElementById("refresh-note");
+
+  // Do not pull the form from under someone who is using it: skip a round
+  // while a field has the focus or holds something typed.
+  function inUse() {
+    if (live.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return true;
+    return Array.prototype.some.call(live.querySelectorAll("input"), function (input) {
+      return input.value !== input.defaultValue;
+    });
+  }
+
+  function refresh() {
+    if (document.hidden || inUse()) return;
+    fetch("/", { headers: { Accept: "text/html" }, cache: "no-store" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("status " + response.status);
+        return response.text();
+      })
+      .then(function (html) {
+        var fresh = new DOMParser().parseFromString(html, "text/html").getElementById("live");
+        // Checked again: the answer may arrive after someone started typing.
+        if (fresh && !inUse() && fresh.innerHTML !== live.innerHTML) live.innerHTML = fresh.innerHTML;
+        note.textContent = "This page checks for new jobs every 3 seconds.";
+      })
+      .catch(function () {
+        note.textContent = "Could not refresh: the lab did not answer. Trying again.";
+      });
+  }
+
+  setInterval(refresh, Number(live.dataset.refresh));
+})();
+</script>
 </body>
 </html>
