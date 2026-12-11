@@ -1,4 +1,5 @@
-// POST /api/packages: the browser's upload, passed on to the platform.
+// /api/packages: the browser's upload (POST) and its list of packages (GET),
+// passed on to the platform.
 //
 // WHY A ROUTE HANDLER, AND NOT A DIRECT CALL TO THE API
 //
@@ -24,55 +25,22 @@
 // The body is streamed: `request.body` is a stream of the bytes as they
 // arrive, and it is handed to fetch as it is. The file is never held whole
 // in the portal's memory, and never written to its disk.
+//
+// The forwarding itself is in lib/server/platform.ts, shared with the other
+// routes under /api/packages.
 
-const PLATFORM_ERROR = { code: "internal", message: "The platform could not be reached. Try again in a moment." };
+import { forward } from "@/lib/server/platform";
 
-export async function POST(request: Request): Promise<Response> {
-  // Read at request time, from the server's environment. Neither name
-  // starts with NEXT_PUBLIC_, so neither is ever put in the browser bundle.
-  const apiUrl = process.env.API_URL;
-  const token = process.env.CUSTOMER_TOKEN;
-  if (!apiUrl || !token) {
-    console.error("portal: API_URL and CUSTOMER_TOKEN must be set");
-    return Response.json({ error: { code: "internal", message: "The portal is not configured." } }, { status: 500 });
-  }
-
-  // Build the outgoing request from scratch, copying only what is expected.
-  // Nothing else the browser sent (cookies, an Authorization header of its
-  // own, extra parameters) travels further.
-  const incoming = new URL(request.url);
-  const target = new URL("/packages", apiUrl);
-  for (const name of ["file_name", "id"]) {
-    const value = incoming.searchParams.get(name);
-    if (value !== null) target.searchParams.set(name, value);
-  }
-
-  const headers = new Headers({
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/octet-stream",
+export function POST(request: Request): Promise<Response> {
+  return forward(request, {
+    method: "POST",
+    path: "/packages",
+    query: ["file_name", "id"],
+    headers: ["Content-Type", "X-Content-SHA256"],
+    body: true,
   });
-  const checksum = request.headers.get("X-Content-SHA256");
-  if (checksum) headers.set("X-Content-SHA256", checksum);
+}
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(target, {
-      method: "POST",
-      headers,
-      body: request.body,
-      // Required by fetch when the body is a stream: the request is sent
-      // while it is still being read ("half duplex").
-      duplex: "half",
-    } as RequestInit & { duplex: "half" });
-  } catch (error) {
-    console.error("portal: upload to the platform failed:", error);
-    return Response.json({ error: PLATFORM_ERROR }, { status: 502 });
-  }
-
-  // Pass the answer on: its status and its JSON body. The headers are NOT
-  // copied wholesale; only the two the browser has a use for.
-  const answer = new Headers({ "Content-Type": upstream.headers.get("Content-Type") ?? "application/json" });
-  const location = upstream.headers.get("Location");
-  if (location) answer.set("Location", location);
-  return new Response(upstream.body, { status: upstream.status, headers: answer });
+export function GET(request: Request): Promise<Response> {
+  return forward(request, { path: "/packages" });
 }
