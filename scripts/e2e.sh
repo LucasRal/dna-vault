@@ -9,7 +9,8 @@
 # errors, the clean failure at 4%, and a second successful recovery. The last
 # steps check the portal's server side (block D5): its page and its upload
 # route. The encryption itself runs in a browser and is covered by the
-# portal's unit tests.
+# portal's unit tests. The very last step waits for the failed packages'
+# retention (2 minutes here) and checks that their files are then deleted.
 #
 # It runs as its own Compose project on its own ports, so it never touches
 # the data of your development stack and can run next to it.
@@ -23,6 +24,9 @@ export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080 LAB_PORT=28090 PORTAL_PO
 export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
 export CUSTOMER_TOKEN=e2e-customer-token MAX_UPLOAD_MB=1
 export LAB_TOKEN=e2e-lab-token OPERATOR_PASSWORD=e2e-operator-password LAB_POLL_INTERVAL=1s
+# A failed package keeps its files for 24 hours by default. Two minutes here,
+# so that the last step can watch them go.
+export FAILED_RETENTION=2m
 
 API="http://127.0.0.1:${API_PORT}"
 S3="http://127.0.0.1:${S3_PORT}"
@@ -496,7 +500,7 @@ docker compose exec -T lab test ! -e "/vault/$ID2.fasta" || fail "a rejected pac
 [ "$(docker compose exec -T lab sh -c 'ls /vault/*.fasta | wc -l' | tr -d '[:space:]')" = 1 ] || fail "the vault does not hold exactly 1 sequence"
 echo "failed with the operator's reason; the vault still holds 1 sequence"
 
-step "A sequence that does not match the file is caught: failed, nothing deleted"
+step "A sequence that does not match the file is caught: failed, its files kept for now"
 # A third package. Before the operator approves, its design is swapped in the
 # object store for a perfectly valid design of DIFFERENT bytes. The lab writes
 # what it is given; the read-back then decodes cleanly, to the wrong file.
@@ -526,7 +530,9 @@ for _ in $(seq 1 60); do
 done
 [ "$STATUS_NOW" = failed ] || fail "still $STATUS_NOW after 60 seconds"
 grep -q 'does not match the file' <(curl -sS -H "$AUTH" "$API/packages/$ID3") || fail "unexpected failure reason: $(curl -sS -H "$AUTH" "$API/packages/$ID3")"
-# Nothing was deleted: the upload, the design and the read are all still there.
+FAILED_AT="$(date +%s)"
+# Nothing is deleted yet: the upload, the design and the read are still there,
+# for whoever looks into the failure. The last step sees them go.
 LEFT="$(bucket_objects)"
 for key in "uploads/$ID3" "designs/$ID3.fasta" "reads/$JOB3.fasta"; do
     grep -q "<Key>$key</Key>" <<<"$LEFT" || fail "$key was deleted although the check failed"
@@ -535,7 +541,7 @@ done
     || fail "the failed package lost a pointer or was marked verified or purged"
 [ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID3' AND action IN ('package.verified', 'package.purged', 'package.vaulted')")" = 0 ] \
     || fail "the audit trail says the failed package was verified or purged"
-echo "failed: the read-back decodes, but not to the uploaded file; all 3 objects kept"
+echo "failed: the read-back decodes, but not to the uploaded file; all 3 objects kept for now"
 
 step "The portal serves its page, and its upload route adds the token by itself"
 STATUS="$(curl -sS -o "$WORK/page.html" -w '%{http_code}' "$PORTAL/")"
@@ -571,5 +577,39 @@ STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bea
     --data-binary "@$WORK/fourth.bin" "$PORTAL/api/packages?file_name=fifth.bin.enc")"
 [ "$STATUS" = 201 ] || fail "an upload with a forged Authorization header answered $STATUS, want 201 (the header is ignored)"
 echo "not in the page, not in its scripts, not in the answers; a forged header is ignored"
+
+step "After the retention, the failed packages' files are deleted"
+# FAILED_RETENTION is 2 minutes here. The worker's sweep then deletes what a
+# failed package left on the platform, whatever made it fail: the rejected
+# package (upload, design) and the mismatched one (upload, design, read).
+LEFT="$(bucket_objects)"
+for _ in $(seq 1 180); do
+    grep -q -e "$ID2" -e "$ID3" -e "reads/$JOB3.fasta" <<<"$LEFT" || break
+    # Deleted early would be a bug too: nothing may go before the 2 minutes.
+    [ $(( $(date +%s) - FAILED_AT )) -ge 115 ] || grep -q "<Key>uploads/$ID3</Key>" <<<"$LEFT" \
+        || fail "the failed package's upload was deleted before the retention was over"
+    sleep 1
+    LEFT="$(bucket_objects)"
+done
+! grep -q -e "$ID2" -e "$ID3" -e "reads/$JOB3.fasta" <<<"$LEFT" \
+    || fail "files of a failed package are still there $(( $(date +%s) - FAILED_AT )) seconds after it failed: $LEFT"
+WAITED=$(( $(date +%s) - FAILED_AT ))
+# The record follows the deletes by a moment: give it a few seconds.
+for _ in $(seq 1 10); do
+    [ "$(psql_count "SELECT count(*) FROM packages WHERE id IN ('$ID2', '$ID3') AND purged_at IS NOT NULL")" = 2 ] && break
+    sleep 1
+done
+[ "$(psql_count "SELECT count(*) FROM packages WHERE id IN ('$ID2', '$ID3') AND status = 'failed' AND failure_reason IS NOT NULL AND upload_key IS NULL AND design_key IS NULL AND purged_at IS NOT NULL")" = 2 ] \
+    || fail "the two failed packages are not both recorded as purged, still failed, with their reason"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id IN ('$ID2', '$ID3') AND reads_key IS NOT NULL")" = 0 ] \
+    || fail "a job still points at a deleted read"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id IN ('$ID2', '$ID3') AND actor = 'worker' AND action = 'package.purged' AND detail->>'reason' = 'failed'")" = 2 ] \
+    || fail "there is not exactly one package.purged audit event for each failed package"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "$AUTH" "$API/packages/$ID3/design-preview")"
+[ "$STATUS" = 410 ] || fail "the preview of a cleaned-up package answered $STATUS, want 410"
+# Only failed packages are touched: the one uploaded through the portal a
+# moment ago still has its file.
+grep -q "<Key>uploads/$ID4</Key>" <<<"$LEFT" || fail "a package that did not fail lost its upload"
+echo "both failed packages cleaned up ${WAITED}s after the mismatch; still failed, with their reasons; other packages untouched"
 
 printf '\ne2e passed\n'
