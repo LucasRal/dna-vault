@@ -702,3 +702,24 @@ cancelled with it.
 
 First seen: `download` in `api/internal/httpapi/download.go`, `cleanUp` in
 `api/internal/worker/decode.go`.
+
+## Accepting an id chosen by the caller
+
+The upload can carry an `id` chosen by the browser, so that the key file can
+name its package before anything is sent. A value from outside that ends up in
+a storage path needs two checks, in this order:
+
+1. **Its form.** Only a canonical lower-case UUID passes (a regular
+   expression), so it can never be read as a path such as `../other`.
+2. **Its use, before writing anything.** The object key is `uploads/<id>`. If
+   the id is already taken, storing first would overwrite the other package's
+   file. So the handler asks the database first and answers 409.
+
+The database's primary key is the final guard for two uploads at the same
+moment: the insert of the loser fails with PostgreSQL's code `23505` (unique
+violation), recognised with `errors.As` and `*pgconn.PgError`. In that case
+the handler does **not** delete the object, because it now belongs to the
+other package.
+
+First seen: `upload` in `api/internal/httpapi/packages.go`, `CreatePackage` in
+`api/internal/store/store.go` (lesson 5.1).

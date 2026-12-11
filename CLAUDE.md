@@ -15,7 +15,10 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | Platform | `api/`, `codec/` | Orders, jobs, temporary encrypted files | Go API, PostgreSQL, Rust codec CLI |
 | Lab | `lab/` | The DNA sequences (the vault) | Go service with an operator page |
 
-- The portal sends only encrypted bytes to the API.
+- The portal sends only encrypted bytes to the API. The browser calls the
+  portal's own route handlers, which add the customer token on the server;
+  the token is never in the page and the key is never in a request
+  (`portal/src/lib/upload.test.ts` checks the second).
 - The codec is a command-line program (pure computation, no network). A Go
   worker (`api/cmd/worker`, same module as the API) claims jobs from
   PostgreSQL and runs it.
@@ -32,12 +35,12 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 
 | Command | What it does |
 | --- | --- |
-| `make test` | Runs the Rust and Go tests |
+| `make test` | Runs the Rust, Go and portal (Vitest) tests |
 | `make test-integration` | Starts PostgreSQL and runs the Go tests that need a real database |
-| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, and validates `api/openapi.yaml` |
+| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, validates `api/openapi.yaml`, and runs `tsc` and `eslint` on the portal |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
-| `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker and the lab (settings from `.env`, see `.env.example`) |
+| `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker, the lab and the portal (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
 
