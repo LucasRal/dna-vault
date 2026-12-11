@@ -7,7 +7,7 @@ GO_MODULES := api lab
 # same rules. npx downloads it on first use and keeps it in npm's cache.
 OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
-.PHONY: test test-integration lint fmt e2e e2e-ui
+.PHONY: test test-integration lint fmt e2e e2e-ui demo demo-check
 
 # The portal's dependencies. This target is a real folder, so make runs
 # `npm ci` only when it is missing or older than the lock file.
@@ -22,6 +22,7 @@ test: portal/node_modules
 	@# program is missing.
 	@for m in $(GO_MODULES); do (cd $$m && REQUIRE_CODEC=1 go test ./...) || exit 1; done
 	cd portal && npm test
+	./scripts/name-check-test.sh
 
 # The tests that need a real PostgreSQL. This starts the one from Compose and
 # points the tests at it; each test creates and drops its own database.
@@ -45,6 +46,9 @@ lint: portal/node_modules
 	@# The portal: the TypeScript compiler (types only, no output), then eslint.
 	cd portal && npm run typecheck
 	cd portal && npm run lint
+	@# Rule 6. Runs only if you have a .forbidden-words file (it is yours,
+	@# and ignored by git); the words themselves are never printed.
+	@if [ -f .forbidden-words ]; then ./scripts/name-check.sh; fi
 
 fmt:
 	cd codec && cargo fmt
@@ -56,3 +60,14 @@ e2e:
 # The same stack, checked through its two pages in a real browser.
 e2e-ui: portal/node_modules
 	./scripts/e2e-ui.sh
+
+# Start the demo from nothing: this project's containers and volumes are
+# removed first, so the platform and the vault are empty.
+demo:
+	./scripts/demo.sh
+
+# The demo's dress rehearsal: start it as above, then play it once in a real
+# browser against that same stack. The stack stays up, with the one package
+# the rehearsal stored; run `make demo` again for an empty start.
+demo-check: demo portal/node_modules
+	./scripts/e2e-ui.sh --running
