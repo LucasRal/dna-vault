@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dna-vault/lab/internal/platform"
 	"dna-vault/lab/internal/station"
 	"dna-vault/lab/internal/vault"
 )
@@ -72,6 +73,8 @@ type waitingRow struct {
 	Busy                bool
 	LastError           string
 	IsRead              bool   // a read job: show the error rate and the seed
+	IsDiscard           bool   // a discard job: show why, and what Approve does
+	Reason              string // a discard job: the platform's reason
 	Seed                uint32 // the suggested seed
 	MaxPercent          float64
 }
@@ -262,6 +265,7 @@ func (h *handlers) render(w http.ResponseWriter, status int, problem string) {
 			ClaimedAt:   wait.Job.ClaimedAt.UTC().Format(timeFormat),
 			Busy:        wait.Busy, LastError: wait.LastError,
 			IsRead: wait.Job.Kind == "read", Seed: wait.Seed,
+			IsDiscard: wait.Job.Kind == "discard", Reason: reasonOf(wait.Job),
 			MaxPercent: station.MaxErrorRate * 100,
 		})
 	}
@@ -284,4 +288,12 @@ func (h *handlers) render(w http.ResponseWriter, status int, problem string) {
 	if err := page.Execute(w, data); err != nil {
 		slog.Error("could not render the page", "error", err)
 	}
+}
+
+// reasonOf returns a job's reason, or "" when the platform sent none.
+func reasonOf(job platform.Job) string {
+	if job.Reason == nil {
+		return ""
+	}
+	return *job.Reason
 }

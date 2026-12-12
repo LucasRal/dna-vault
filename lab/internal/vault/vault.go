@@ -4,6 +4,7 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -123,6 +124,27 @@ func (v *Vault) Read(id string) (io.ReadCloser, int64, error) {
 		return nil, 0, fmt.Errorf("read sequence: %w", err)
 	}
 	return file, info.Size(), nil
+}
+
+// Delete removes a package's sequence from the vault. A sequence that is not
+// there is not an error: the caller wants it gone, and it is.
+//
+// The file is read-only (see Save), and it can still be deleted: on a Unix
+// system, removing a file changes the FOLDER (one name fewer in its list),
+// and it is the folder's permissions that decide.
+//
+// Like every operation here, it takes a package id and nothing else. The id
+// is checked against the same pattern as in Save and Read, so no value can
+// name a file outside the vault.
+func (v *Vault) Delete(id string) error {
+	if !packageID.MatchString(id) {
+		return fmt.Errorf("refusing to delete %q: not a package id", id)
+	}
+	err := os.Remove(v.Path(id))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete sequence: %w", err)
+	}
+	return nil
 }
 
 // List returns the stored sequences, newest first.

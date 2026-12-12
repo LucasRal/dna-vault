@@ -45,10 +45,11 @@
 {{range .Waiting}}
 <section class="job">
   <dl>
-    <dt>Job</dt><dd>{{if .IsRead}}Read a sequence back, for a recovery{{else}}Write a sequence to the vault{{end}}</dd>
+    <dt>Job</dt><dd>{{if .IsRead}}Read a sequence back, for a recovery{{else if .IsDiscard}}Delete a sequence from the vault{{else}}Write a sequence to the vault{{end}}</dd>
     <dt>Package</dt><dd><code>{{.PackageID}}</code></dd>
     <dt>Size</dt><dd>{{.StrandCount}} strands</dd>
     <dt>Received</dt><dd>{{.ClaimedAt}}</dd>
+    {{if .IsDiscard}}<dt>Why</dt><dd>{{if .Reason}}{{.Reason}}{{else}}The package failed verification.{{end}}</dd>{{end}}
   </dl>
   {{if .LastError}}<p class="problem">The last attempt failed: {{.LastError}}</p>{{end}}
   {{if .Busy}}
@@ -71,6 +72,7 @@
       <button type="submit">Reject</button>
     </form>
   </div>
+  {{if .IsDiscard}}<p class="hint">This package failed after its sequence was written, and will never be vaulted. Approve deletes its sequence from the vault; this cannot be undone. Reject keeps it, with your reason.</p>{{end}}
   {{if .IsRead}}<p class="hint">The sequence in the vault is not changed: a copy is read with this share of wrong letters. The same seed gives the same read.</p>{{end}}
   {{end}}
 </section>

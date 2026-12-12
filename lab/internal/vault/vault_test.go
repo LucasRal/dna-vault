@@ -134,3 +134,54 @@ func TestAStoredSequenceIsReadOnly(t *testing.T) {
 		t.Errorf("storing again failed: %v", err)
 	}
 }
+
+func TestDeleteRemovesTheSequenceAndOnlyThatOne(t *testing.T) {
+	v := open(t)
+	const doomed = "11111111-1111-4111-8111-111111111111"
+	const kept = "22222222-2222-4222-8222-222222222222"
+	for _, id := range []string{doomed, kept} {
+		if _, err := v.Save(id, strings.NewReader(">strand_000001\nACGT\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The file is read-only (see Save). Deleting is allowed all the same:
+	// removing a name from a folder is a change to the folder, not the file.
+	if err := v.Delete(doomed); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	items, err := v.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].PackageID != kept {
+		t.Errorf("the vault holds %+v, want only %s", items, kept)
+	}
+}
+
+func TestDeletingASequenceThatIsNotThereIsNotAnError(t *testing.T) {
+	v := open(t)
+
+	// "Make sure it is gone" is true already. The lab may be asked twice.
+	if err := v.Delete("11111111-1111-4111-8111-111111111111"); err != nil {
+		t.Errorf("Delete of a missing sequence failed: %v", err)
+	}
+}
+
+func TestDeleteRefusesAnythingThatIsNotAPackageID(t *testing.T) {
+	v := open(t)
+	outside := filepath.Join(filepath.Dir(v.Dir()), "outside.fasta")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"", "../outside", "..", "a/b", "*"} {
+		if err := v.Delete(id); err == nil {
+			t.Errorf("Delete(%q) was accepted", id)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("a file outside the vault was touched: %v", err)
+	}
+}

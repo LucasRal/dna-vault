@@ -364,3 +364,41 @@ func TestTheRefreshRunsNoCodeFromOutside(t *testing.T) {
 		t.Errorf("%d script tags in the page, want 1", n)
 	}
 }
+
+func TestADiscardJobShowsWhyAndAsksForNoReadSettings(t *testing.T) {
+	h, desk := newPage()
+	reason := `The sequence does not match <the file>.`
+	desk.waiting[0].Job.Kind = "discard"
+	desk.waiting[0].Job.Reason = &reason
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		"Delete a sequence from the vault",
+		// The reason is text from the platform: shown, and escaped.
+		"The sequence does not match &lt;the file&gt;.",
+		`action="/jobs/` + jobID + `/approve"`,
+		`action="/jobs/` + jobID + `/reject"`,
+		"cannot be undone",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{`name="error_rate"`, `name="seed"`} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("a discard job shows %s", unwanted)
+		}
+	}
+}
+
+func TestApprovingADiscardNeedsNoReadSettings(t *testing.T) {
+	h, desk := newPage()
+	desk.waiting[0].Job.Kind = "discard"
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{})
+
+	if rec.Code != http.StatusSeeOther || len(desk.approved) != 1 {
+		t.Errorf("status %d, approved %v; want 303 and the job approved", rec.Code, desk.approved)
+	}
+}

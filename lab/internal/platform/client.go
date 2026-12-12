@@ -23,12 +23,15 @@ import (
 // GO (JSON): the text between backquotes is a "struct tag". encoding/json
 // reads it to know which JSON field goes into which Go field.
 type Job struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	PackageID   string    `json:"package_id"`
-	StrandCount int       `json:"strand_count"`
-	CreatedAt   time.Time `json:"created_at"`
-	ClaimedAt   time.Time `json:"claimed_at"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	PackageID   string `json:"package_id"`
+	StrandCount int    `json:"strand_count"`
+	// A discard job: why the platform asks for the sequence to be deleted.
+	// GO: a pointer, because the platform sends null for the other kinds.
+	Reason    *string   `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+	ClaimedAt time.Time `json:"claimed_at"`
 }
 
 // Error is an answer from the platform that says no (a 4xx or 5xx status).

@@ -45,6 +45,7 @@ type Vault interface {
 	Save(packageID string, design io.Reader) (int64, error)
 	Read(packageID string) (reads io.ReadCloser, size int64, err error)
 	Path(packageID string) string
+	Delete(packageID string) error
 }
 
 // Codec is what the station needs from the codec program: a noisy copy of a
@@ -207,6 +208,9 @@ func (s *Station) Waiting() []Waiting {
 //
 // A read job: make a noisy copy of the stored sequence with the chosen error
 // rate and seed, send it, tell the platform. read is only used for this kind.
+//
+// A discard job: delete the package's sequence from the vault, tell the
+// platform.
 func (s *Station) Approve(ctx context.Context, jobID string, read ReadOptions) error {
 	job, err := s.begin(jobID)
 	if err != nil {
@@ -218,6 +222,8 @@ func (s *Station) Approve(ctx context.Context, jobID string, read ReadOptions) e
 		err = s.write(ctx, job)
 	case "read":
 		err = s.read(ctx, job, read)
+	case "discard":
+		err = s.discard(ctx, job)
 	default:
 		err = fmt.Errorf("this lab cannot do %q jobs", job.Kind)
 	}
@@ -280,6 +286,30 @@ func (s *Station) read(ctx context.Context, job platform.Job, opts ReadOptions) 
 	if err := s.platform.SendReads(ctx, job.ID, file, info.Size(), sent); err != nil {
 		return fmt.Errorf("send the read: %w", err)
 	}
+	if err := s.platform.Complete(ctx, job.ID); err != nil {
+		return fmt.Errorf("report to the platform: %w", err)
+	}
+	return nil
+}
+
+// discard does the slow part of an approved discard: the sequence of a
+// package whose verification failed is deleted from the vault.
+//
+// Rule 4 covers this too. Deleting is the one thing in the lab that cannot
+// be undone, so like a write and a read it happens here, in a function only
+// Approve calls, and never while polling.
+//
+// A sequence that is already gone is fine (vault.Delete says so). That makes
+// a second click safe: if the report below fails, the job stays on the list,
+// and approving again finds nothing to delete and reports.
+func (s *Station) discard(ctx context.Context, job platform.Job) error {
+	if err := s.vault.Delete(job.PackageID); err != nil {
+		return fmt.Errorf("delete from the vault: %w", err)
+	}
+	slog.Info("sequence deleted from the vault", "package", job.PackageID)
+
+	// Told only after the file is gone: "done" must never be ahead of the
+	// vault.
 	if err := s.platform.Complete(ctx, job.ID); err != nil {
 		return fmt.Errorf("report to the platform: %w", err)
 	}
