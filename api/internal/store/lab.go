@@ -11,9 +11,14 @@ import (
 	"dna-vault/api/internal/status"
 )
 
-// labKinds are the jobs handed to the lab: storing a design (write) and
-// reading a sequence back for a recovery (read).
-var labKinds = []string{"write", "read"}
+// labKinds are the jobs handed to the lab: storing a design (write), reading
+// a sequence back for a recovery (read), and deleting the sequence of a
+// package whose verification failed (discard).
+var labKinds = []string{"write", "read", "discard"}
+
+// ErrNoReadsWanted means reads were sent for a job that has none to send: a
+// discard job deletes, it does not read.
+var ErrNoReadsWanted = errors.New("a discard job takes no reads")
 
 // ErrNotAWriteJob means the design was asked for a job that has none to give:
 // only a write job comes with a design.
@@ -32,8 +37,11 @@ type LabJob struct {
 	Kind        string
 	PackageID   string
 	StrandCount int
-	CreatedAt   time.Time
-	ClaimedAt   time.Time
+	// A discard job: why the sequence is to be deleted (the reason the
+	// package failed), for the operator who decides. Nil for other kinds.
+	Reason    *string
+	CreatedAt time.Time
+	ClaimedAt time.Time
 }
 
 // JobStatusError says a job exists but is not in a status that allows what
@@ -71,9 +79,10 @@ func (s *Store) ClaimLabJob(ctx context.Context) (LabJob, error) {
 			FROM next, packages p
 			WHERE j.id = next.id AND p.id = j.package_id
 			RETURNING j.id::text, j.kind, j.package_id::text, COALESCE(p.strand_count, 0),
+			          CASE WHEN j.kind = 'discard' THEN p.failure_reason END,
 			          j.created_at, j.claimed_at`,
 			labKinds, actorLab,
-		).Scan(&job.ID, &job.Kind, &job.PackageID, &job.StrandCount, &job.CreatedAt, &job.ClaimedAt)
+		).Scan(&job.ID, &job.Kind, &job.PackageID, &job.StrandCount, &job.Reason, &job.CreatedAt, &job.ClaimedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoJob
 		}
@@ -178,6 +187,9 @@ func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string, read *Rea
 		if job.status != "claimed" {
 			return &JobStatusError{Status: job.status}
 		}
+		if job.kind == "discard" {
+			return ErrNoReadsWanted
+		}
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET reads_key = $2 WHERE id = $1`, jobID, key); err != nil {
 			return fmt.Errorf("record reads: %w", err)
 		}
@@ -208,6 +220,10 @@ func (s *Store) SetLabJobReads(ctx context.Context, jobID, key string, read *Rea
 // package stays recovery_requested: whether the customer gets the file back
 // is decided by the decode, not by the lab.
 //
+// A discard job: the job is done, and that is all. The package was failed
+// before the job existed and stays failed; the audit trail now says its
+// sequence is gone from the vault.
+//
 // The platform cannot see the operator. It trusts the lab's report that a
 // person approved (rule 4 is enforced in the lab's code). What it does NOT
 // take on trust is that the write worked: the lab must have sent what it read
@@ -229,12 +245,18 @@ func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 			return &JobStatusError{Status: job.status}
 		}
 
-		if job.readsKey == nil {
+		// A discard has nothing to send back: there is no read of a
+		// sequence that was just deleted.
+		if job.readsKey == nil && job.kind != "discard" {
 			return ErrReadsMissing
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'done', finished_at = now() WHERE id = $1`, jobID); err != nil {
 			return fmt.Errorf("finish lab job: %w", err)
+		}
+
+		if job.kind == "discard" {
+			return audit(ctx, tx, actorLab, job.packageID, "package.discarded", map[string]any{"job_id": jobID})
 		}
 
 		if job.kind == "read" {
@@ -281,6 +303,10 @@ func (s *Store) CompleteLabJob(ctx context.Context, jobID string) error {
 // A read job: the job and the RECOVERY REQUEST fail with the given reason,
 // and the package returns to vaulted. It is not failed: the DNA is still in
 // the vault, and the customer can ask again.
+//
+// A discard job: only the job fails, with the operator's reason. The package
+// is failed already and keeps its own reason; the sequence stays in the
+// vault because a person decided so, and the audit trail records why.
 func (s *Store) FailLabJob(ctx context.Context, jobID, reason string) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		job, err := lockLabJob(ctx, tx, jobID)
@@ -313,6 +339,12 @@ func (s *Store) FailLabJob(ctx context.Context, jobID, reason string) error {
 			}
 			return audit(ctx, tx, actorLab, job.packageID, "recovery.failed", map[string]any{
 				"step": "read", "reason": reason, "job_id": jobID, "recovery_id": job.recoveryID,
+			})
+		}
+
+		if job.kind == "discard" {
+			return audit(ctx, tx, actorLab, job.packageID, "discard.rejected", map[string]any{
+				"reason": reason, "job_id": jobID,
 			})
 		}
 

@@ -763,12 +763,13 @@ components:
       type: object
       description: |
         A piece of work for the lab. It carries no file name and no customer
-        identity: the lab only needs to know what to write or read.
+        identity: the lab only needs to know what to write, read or delete.
       required:
         - id
         - kind
         - package_id
         - strand_count
+        - reason
         - created_at
         - claimed_at
       properties:
@@ -777,10 +778,15 @@ components:
           format: uuid
         kind:
           type: string
-          enum: [write, read]
+          enum: [write, read, discard]
           description: |
             `write`: store a design in the vault and send back a first read.
             `read`: read a stored sequence back for a recovery.
+            `discard`: delete the stored sequence of a package whose
+            verification failed. It has no design and takes no reads: the lab
+            reports it with `complete` once the sequence is gone, or with
+            `fail` and the operator's reason if the operator refuses. The
+            package stays `failed` either way.
         package_id:
           type: string
           format: uuid
@@ -789,6 +795,11 @@ components:
           type: integer
           minimum: 0
           description: The number of strands, to show the operator the size of the job.
+        reason:
+          type: [string, "null"]
+          description: |
+            A discard job: why the sequence is to be deleted (the reason the
+            package failed), to show the operator. Null for the other kinds.
         created_at:
           type: string
           format: date-time

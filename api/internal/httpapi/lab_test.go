@@ -295,3 +295,51 @@ func TestCompleteWithoutReadsAnswers409(t *testing.T) {
 		t.Errorf("after the reads: status %d, want 204", rec.Code)
 	}
 }
+
+func TestClaimTellsTheLabWhyASequenceIsToBeDiscarded(t *testing.T) {
+	h, st, _ := testServer()
+	reason := "The sequence read back from the vault does not match the file."
+	st.labQueue = []store.LabJob{{ID: labJobID, Kind: "discard", PackageID: "33333333-3333-4333-8333-333333333333", Reason: &reason}}
+
+	rec := call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	var job struct {
+		Kind   string  `json:"kind"`
+		Reason *string `json:"reason"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Kind != "discard" || job.Reason == nil || *job.Reason != reason {
+		t.Errorf("job = %+v, want a discard with its reason", job)
+	}
+}
+
+func TestClaimSendsANullReasonForOtherJobs(t *testing.T) {
+	h, st, _ := testServer()
+	st.labQueue = []store.LabJob{{ID: labJobID, Kind: "write", PackageID: "33333333-3333-4333-8333-333333333333"}}
+
+	rec := call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	if !strings.Contains(rec.Body.String(), `"reason":null`) {
+		t.Errorf("body = %s, want \"reason\":null", rec.Body)
+	}
+}
+
+func TestADiscardJobTakesNoReads(t *testing.T) {
+	h, st, objects := testServer()
+	st.labQueue = []store.LabJob{{ID: labJobID, Kind: "discard", PackageID: "33333333-3333-4333-8333-333333333333"}}
+	call(h, http.MethodPost, "/lab/jobs/claim", testLabToken, "")
+
+	rec := putReads(h, testLabToken, ">strand_000001\nACGT\n")
+
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if len(objects.objects) != 0 {
+		t.Errorf("reads for a discard job were stored: %d objects", len(objects.objects))
+	}
+}

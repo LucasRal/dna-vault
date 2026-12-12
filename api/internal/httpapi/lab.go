@@ -38,12 +38,15 @@ import (
 
 // labJobJSON is the LabJob schema of the contract.
 type labJobJSON struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	PackageID   string    `json:"package_id"`
-	StrandCount int       `json:"strand_count"`
-	CreatedAt   time.Time `json:"created_at"`
-	ClaimedAt   time.Time `json:"claimed_at"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	PackageID   string `json:"package_id"`
+	StrandCount int    `json:"strand_count"`
+	// Why, for a discard job. A pointer without omitempty: sent as null for
+	// the other kinds, so the field is always there.
+	Reason    *string   `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+	ClaimedAt time.Time `json:"claimed_at"`
 }
 
 // labClaim handles POST /lab/jobs/claim: the next job, or 204.
@@ -59,7 +62,7 @@ func (h *handlers) labClaim(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, labJobJSON{
 		ID: job.ID, Kind: job.Kind, PackageID: job.PackageID, StrandCount: job.StrandCount,
-		CreatedAt: job.CreatedAt, ClaimedAt: job.ClaimedAt,
+		Reason: job.Reason, CreatedAt: job.CreatedAt, ClaimedAt: job.ClaimedAt,
 	})
 }
 
@@ -125,6 +128,13 @@ func (h *handlers) labReads(c *gin.Context) {
 	kind, err := h.deps.Store.LabJobKind(ctx, jobID)
 	if err != nil {
 		labJobError(c, "check lab job", err)
+		return
+	}
+
+	// A discard job deletes; it has nothing to send. Refused here, before
+	// any byte of the body is stored.
+	if kind == "discard" {
+		labJobError(c, "check lab job", store.ErrNoReadsWanted)
 		return
 	}
 
@@ -241,6 +251,8 @@ func labJobError(c *gin.Context, what string, err error) {
 		writeError(c, http.StatusNotFound, "not_found", "Job not found.")
 	case errors.Is(err, store.ErrNotAWriteJob):
 		writeError(c, http.StatusConflict, "invalid_status", "Only a write job has a design to fetch.")
+	case errors.Is(err, store.ErrNoReadsWanted):
+		writeError(c, http.StatusConflict, "invalid_status", "A discard job takes no reads: report it done, or failed.")
 	case errors.Is(err, store.ErrReadsMissing):
 		writeError(c, http.StatusConflict, "invalid_status",
 			"Send what was read back from the vault (PUT .../reads) before reporting the job done.")

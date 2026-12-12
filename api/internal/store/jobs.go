@@ -233,9 +233,23 @@ type VerifyFailure struct {
 	Detail    string // for us: the two checksums, or the codec's stderr
 }
 
-// FailVerify records a failed verification: the job and the package fail.
-// No key is cleared, because nothing was deleted: every file stays where it
-// is for whoever looks into it.
+// FailVerify records a failed verification: the job and the package fail,
+// and a discard job is queued for the lab.
+//
+// No key is cleared, because nothing was deleted: the platform's files stay
+// for whoever looks into it, until the failed package's retention is over.
+//
+// # THE DISCARD JOB, AND WHY IT IS IN THIS TRANSACTION
+//
+// By the time a read-back is verified, the lab has written the sequence to
+// its vault. A failed verification therefore leaves a sequence in the vault
+// for a package that will never be vaulted. The platform cannot go and
+// delete it (rule 2: it has no way into the lab), so it leaves a job for the
+// lab to pull.
+//
+// The job is inserted in the same transaction as the failure. Either both
+// are recorded or neither is: there can be no failed package whose sequence
+// nobody was asked to remove, and no discard for a package that did not fail.
 func (s *Store) FailVerify(ctx context.Context, f VerifyFailure) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := finishJob(ctx, tx, f.JobID, f.Worker, "failed", &f.Detail); err != nil {
@@ -244,9 +258,29 @@ func (s *Store) FailVerify(ctx context.Context, f VerifyFailure) error {
 		if err := movePackage(ctx, tx, f.PackageID, status.Failed, &f.Reason); err != nil {
 			return err
 		}
-		return audit(ctx, tx, actorWorker, f.PackageID, "package.failed", map[string]any{
+		err := audit(ctx, tx, actorWorker, f.PackageID, "package.failed", map[string]any{
 			"step": "verify", "reason": f.Reason, "detail": f.Detail, "job_id": f.JobID,
 		})
+		if err != nil {
+			return err
+		}
+		return queueDiscard(ctx, tx, f.PackageID, f.JobID)
+	})
+}
+
+// queueDiscard asks the lab to delete a package's sequence from the vault.
+// It runs inside the transaction that fails the package. becauseOf is the
+// verify job that failed.
+func queueDiscard(ctx context.Context, tx pgx.Tx, packageID, becauseOf string) error {
+	var jobID string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO jobs (package_id, kind) VALUES ($1, 'discard') RETURNING id::text`,
+		packageID).Scan(&jobID)
+	if err != nil {
+		return fmt.Errorf("queue discard job: %w", err)
+	}
+	return audit(ctx, tx, actorWorker, packageID, "discard.requested", map[string]any{
+		"job_id": jobID, "after_job": becauseOf,
 	})
 }
 
@@ -288,7 +322,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		// matter if the workers' clocks disagree. SKIP LOCKED again: if another
 		// worker is already handling a row, leave it to them.
 		rows, err := tx.Query(ctx, `
-			SELECT j.id::text, j.package_id::text, j.attempts, j.recovery_request_id::text,
+			SELECT j.id::text, j.kind, j.package_id::text, j.attempts, j.recovery_request_id::text,
 			       p.verified_at IS NOT NULL AND p.status = 'written'
 			FROM jobs j JOIN packages p ON p.id = j.package_id
 			WHERE j.status = 'claimed' AND j.kind = ANY($1)
@@ -302,6 +336,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		type staleJob struct {
 			id, packageID string
 			attempts      int
+			kind          string
 			recoveryID    *string
 			purging       bool // its package is verified: only the purge is left
 		}
@@ -310,7 +345,7 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 		// the updates below.
 		stale, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (staleJob, error) {
 			var j staleJob
-			err := row.Scan(&j.id, &j.packageID, &j.attempts, &j.recoveryID, &j.purging)
+			err := row.Scan(&j.id, &j.kind, &j.packageID, &j.attempts, &j.recoveryID, &j.purging)
 			return j, err
 		})
 		if err != nil {
@@ -355,6 +390,15 @@ func (s *Store) RequeueStaleJobs(ctx context.Context, kinds []string, staleAfter
 			}
 			if err := audit(ctx, tx, actorWorker, job.packageID, action, detail); err != nil {
 				return err
+			}
+			// A verify job that was given up on: the package failed
+			// without ever being checked, and its sequence is in the
+			// vault all the same. Ask the lab to remove it, as FailVerify
+			// does.
+			if job.kind == "verify" {
+				if err := queueDiscard(ctx, tx, job.packageID, job.id); err != nil {
+					return err
+				}
 			}
 			failed++
 		}
