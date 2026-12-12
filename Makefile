@@ -7,7 +7,7 @@ GO_MODULES := api lab
 # same rules. npx downloads it on first use and keeps it in npm's cache.
 OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
-.PHONY: test test-integration lint fmt e2e e2e-ui demo demo-check
+.PHONY: test test-integration lint fmt e2e e2e-ui demo demo-check images
 
 # The portal's dependencies. This target is a real folder, so make runs
 # `npm ci` only when it is missing or older than the lock file.
@@ -49,6 +49,8 @@ lint: portal/node_modules
 	@# Rule 6. Runs only if you have a .forbidden-words file (it is yours,
 	@# and ignored by git); the words themselves are never printed.
 	@if [ -f .forbidden-words ]; then ./scripts/name-check.sh; fi
+	@# The production Compose file: resolved, not started.
+	./scripts/check-prod-compose.sh
 
 fmt:
 	cd codec && cargo fmt
@@ -71,3 +73,29 @@ demo:
 # the rehearsal stored; run `make demo` again for an empty start.
 demo-check: demo portal/node_modules
 	./scripts/e2e-ui.sh --running
+
+# Build the four images for both kinds of processor and push them to the
+# registry, for docker-compose.prod.yml to pull.
+#
+#   make images IMAGE_PREFIX=ghcr.io/<owner>/dna-vault
+#
+# IMAGE_TAG defaults to the current git commit, so an image can always be
+# traced back to the code it was built from; scripts/deploy.sh uses the same
+# default. Log in to the registry first (docs/deploy.md).
+#
+# One tag then names two images, one per platform, behind a small index (a
+# "manifest list"); each machine pulls the one for its own processor. That
+# is why the same tag works on an Apple Silicon Mac and on a typical server.
+IMAGE_TAG ?= $(shell git rev-parse --short HEAD)
+PLATFORMS ?= linux/amd64,linux/arm64
+# `make images PUSH=` builds everything without pushing, as a check.
+PUSH ?= --push
+BUILDX := docker buildx build --platform $(PLATFORMS) $(PUSH)
+
+images:
+	@test -n "$(IMAGE_PREFIX)" || { echo "Set IMAGE_PREFIX, for example: make images IMAGE_PREFIX=ghcr.io/<owner>/dna-vault"; exit 1; }
+	$(BUILDX) -t $(IMAGE_PREFIX)-api:$(IMAGE_TAG) api
+	$(BUILDX) -t $(IMAGE_PREFIX)-worker:$(IMAGE_TAG) -f api/Dockerfile.worker .
+	$(BUILDX) -t $(IMAGE_PREFIX)-lab:$(IMAGE_TAG) -f lab/Dockerfile .
+	$(BUILDX) -t $(IMAGE_PREFIX)-portal:$(IMAGE_TAG) portal
+	@echo "Images at tag $(IMAGE_TAG): $(IMAGE_PREFIX)-{api,worker,lab,portal}"
