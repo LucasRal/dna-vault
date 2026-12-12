@@ -543,6 +543,38 @@ done
     || fail "the audit trail says the failed package was verified or purged"
 echo "failed: the read-back decodes, but not to the uploaded file; all 3 objects kept for now"
 
+step "The lab is asked to discard that sequence: nothing is deleted without approval, then only that file"
+# The platform cannot delete in the lab (rule 2). It queued a discard job in
+# the transaction that failed the package; the lab pulled it like any other.
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID3' AND kind = 'discard'")" = 1 ] \
+    || fail "the failed verification did not queue exactly 1 discard job"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID2' AND kind = 'discard'")" = 0 ] \
+    || fail "a discard was queued for a package that never reached the vault"
+DISCARD="$(wait_for_job "$ID3")"
+[ -n "$DISCARD" ] || fail "the discard job never appeared on the operator page"
+[ "$DISCARD" != "$JOB3" ] || fail "the operator page still shows the write job"
+curl -sS --user "$OPERATOR" "$LAB/" > "$WORK/operator.html"
+grep -q 'Delete a sequence from the vault' "$WORK/operator.html" || fail "the operator page does not say this job deletes"
+grep -q 'does not match the file' "$WORK/operator.html" || fail "the operator page does not show why"
+sleep 3   # several polls go by, and nobody approves
+docker compose exec -T lab test -f "/vault/$ID3.fasta" || fail "the sequence was deleted before any approval"
+VAULTED_SHA="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$DISCARD/approve")"
+[ "$STATUS" = 303 ] || fail "approving the discard answered $STATUS, want 303"
+docker compose exec -T lab test ! -e "/vault/$ID3.fasta" || fail "/vault/$ID3.fasta is still there after the discard"
+# The vaulted package's sequence is the only copy of that file anywhere.
+docker compose exec -T lab test -f "/vault/$ID.fasta" || fail "the vaulted package's sequence was deleted"
+[ "$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' ' -f1)" = "$VAULTED_SHA" ] \
+    || fail "the vaulted package's sequence changed"
+[ "$(docker compose exec -T lab sh -c 'ls /vault/*.fasta | wc -l' | tr -d '[:space:]')" = 1 ] || fail "the vault does not hold exactly 1 sequence"
+[ "$(psql_count "SELECT count(*) FROM jobs WHERE id = '$DISCARD' AND kind = 'discard' AND status = 'done'")" = 1 ] \
+    || fail "the discard job is not done"
+[ "$(psql_count "SELECT string_agg(action, '>' ORDER BY id) FROM audit_events WHERE package_id = '$ID3' AND action IN ('discard.requested', 'discard.claimed', 'package.discarded')")" = "discard.requested>discard.claimed>package.discarded" ] \
+    || fail "the discard is not in the audit trail, in order"
+grep -q '"status":"failed"' <(curl -sS -H "$AUTH" "$API/packages/$ID3") || fail "the package is no longer failed after the discard"
+grep -q '"status":"vaulted"' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "the first package is no longer vaulted"
+echo "discarded after approval: /vault/$ID3.fasta is gone; the vaulted sequence is untouched"
+
 step "The portal serves its page, and its upload route adds the token by itself"
 STATUS="$(curl -sS -o "$WORK/page.html" -w '%{http_code}' "$PORTAL/")"
 [ "$STATUS" = 200 ] || fail "the portal page answered $STATUS"
