@@ -1,0 +1,253 @@
+# The stack on one Linux server. Used by scripts/deploy.sh; see docs/deploy.md.
+#
+# It runs the same seven programs as docker-compose.yml, from the same
+# images. What differs is everything around them, and each difference is
+# marked "PRODUCTION" below. In short:
+#
+#   1. Images are pulled from a registry, never built on the server.
+#   2. One door: only the proxy publishes ports (80 and 443). The database,
+#      the object store, the api, the portal and the lab publish none.
+#   3. HTTPS, with certificates obtained and renewed automatically.
+#   4. Every secret is required. There is no default to fall back to.
+#   5. Three networks, so a service can reach only what it needs.
+#   6. Services restart by themselves, and their logs cannot fill the disk.
+#   7. The portal is behind a password, because it has no login of its own.
+#
+# This is a separate file, not an override of docker-compose.yml: an override
+# can add settings but cannot easily take away the development file's
+# published ports and default secrets. `make lint` runs
+# scripts/check-prod-compose.sh, which fails if the two files drift apart or
+# if one of the properties above is lost.
+
+# PRODUCTION (6): shared by every service through the `<<: *common` lines.
+#
+#   restart: unless-stopped   after a crash, and after the server reboots,
+#                             Docker starts the container again. Locally you
+#                             would rather see it stay down.
+#   logging                   Docker keeps each container's output in a file
+#                             that grows for ever by default. Here: at most
+#                             three files of 10 MB per container.
+#   no-new-privileges         a program in the container can never gain more
+#                             rights than it started with.
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  # PRODUCTION (2, 3): the only service the internet can reach.
+  #
+  # Caddy is a web server used here as a reverse proxy: it receives every
+  # request, and passes it to the portal or to the operator page according
+  # to the name the browser asked for. It also obtains a certificate for
+  # each name by itself (from Let's Encrypt, over the ACME protocol), renews
+  # it, and redirects http:// to https://. Its routes are in deploy/Caddyfile.
+  caddy:
+    <<: *common
+    image: caddy:2.11-alpine
+    ports:
+      # Published on every address of the server: this is the public door.
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      # HTTP/3 runs over UDP on the same port number.
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN, the public name of the portal}
+      OPERATOR_DOMAIN: ${OPERATOR_DOMAIN:?set OPERATOR_DOMAIN, the public name of the operator page}
+      # PRODUCTION (7): see deploy/Caddyfile.
+      PORTAL_USER: ${PORTAL_USER:-demo}
+      PORTAL_PASSWORD_HASH: ${PORTAL_PASSWORD_HASH:?set PORTAL_PASSWORD_HASH (scripts/deploy.sh generates it)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates and their private keys. Kept in a volume so that a
+      # restart does not ask for new ones: the issuer limits how many it
+      # gives per week.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on:
+      portal:
+        condition: service_healthy
+      lab:
+        condition: service_healthy
+    healthcheck:
+      # Caddy's own admin endpoint, reachable from inside the container only.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  postgres:
+    <<: *common
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dnavault}
+      # PRODUCTION (4): `:?` instead of `:-`. With `:-` a missing value
+      # silently becomes the development default; with `:?` Compose refuses
+      # to start and prints the message.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-dnavault}
+    # PRODUCTION (2): no `ports:`. The development file publishes 5432 on
+    # the Mac for tests and tools; here the database is reachable only from
+    # the `data` network.
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  objectstore:
+    <<: *common
+    image: chrislusf/seaweedfs:4.57
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY}
+    volumes:
+      - objectstore-data:/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  api:
+    <<: *common
+    # PRODUCTION (1): `image:` where the development file has `build:`. The
+    # server downloads what `make images` pushed. It needs no source code
+    # and no compiler, and it runs exactly the bytes that were tested.
+    # IMAGE_TAG names one build (a git commit), so a deploy can be repeated
+    # and an older tag can be put back.
+    image: ${IMAGE_PREFIX:?set IMAGE_PREFIX, for example ghcr.io/<owner>/dna-vault}-api:${IMAGE_TAG:?set IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-dnavault}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-dnavault}?sslmode=disable
+      S3_ENDPOINT: http://objectstore:8333
+      S3_BUCKET: ${S3_BUCKET:-packages}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+      CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:?set CUSTOMER_TOKEN}
+      # Still no address of the lab (rule 2).
+      LAB_TOKEN: ${LAB_TOKEN:?set LAB_TOKEN}
+    # PRODUCTION (5): the api is the one service on both inner networks. It
+    # is not on `edge`: the proxy has no route to it, so no public URL can
+    # ever lead to the api, whatever is written in the Caddyfile.
+    networks: [data, app]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  worker:
+    <<: *common
+    image: ${IMAGE_PREFIX}-worker:${IMAGE_TAG}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-dnavault}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-dnavault}?sslmode=disable
+      S3_ENDPOINT: http://objectstore:8333
+      S3_BUCKET: ${S3_BUCKET:-packages}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      POLL_INTERVAL: ${POLL_INTERVAL:-1s}
+      STALE_AFTER: ${STALE_AFTER:-5m}
+      CODEC_TIMEOUT: ${CODEC_TIMEOUT:-2m}
+      RESTORE_TTL: ${RESTORE_TTL:-1h}
+      FAILED_RETENTION: ${FAILED_RETENTION:-24h}
+    networks: [data]
+    depends_on:
+      api:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+
+  # The simulated lab. In a real deployment it would be in another building,
+  # on another network, and would reach the api over the internet. Here it
+  # shares the server, and the networks keep the separation: it is on `app`
+  # (to call the api) and on `edge` (so the proxy can show the operator
+  # page), but not on `data`. It cannot open a connection to the database or
+  # to the object store.
+  lab:
+    <<: *common
+    image: ${IMAGE_PREFIX}-lab:${IMAGE_TAG}
+    environment:
+      API_URL: http://api:8080
+      LAB_TOKEN: ${LAB_TOKEN}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:?set OPERATOR_PASSWORD}
+      VAULT_DIR: /vault
+      LAB_POLL_INTERVAL: ${LAB_POLL_INTERVAL:-3s}
+    volumes:
+      # The vault: the only copy of every sequence once a package is
+      # vaulted. `docker compose down --volumes` would delete it.
+      - vault-data:/vault
+    networks: [app, edge]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  portal:
+    <<: *common
+    image: ${IMAGE_PREFIX}-portal:${IMAGE_TAG}
+    environment:
+      API_URL: http://api:8080
+      CUSTOMER_TOKEN: ${CUSTOMER_TOKEN}
+    networks: [app, edge]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+# PRODUCTION (5): three networks instead of the single default one.
+#
+# In development every service is on one network and can reach every other.
+# Here a service joins only the networks it needs, and two services can talk
+# only if they share one:
+#
+#   edge   caddy, portal, lab          what the proxy may forward to
+#   app    portal, lab, api            who may call the api
+#   data   api, worker, postgres,      who may reach the stored bytes
+#          objectstore
+#
+# `internal: true` also removes the way out: a container that is only on
+# internal networks cannot open a connection to the internet. The database
+# and the object store have no reason to.
+networks:
+  edge:
+  app:
+    internal: true
+  data:
+    internal: true
+
+volumes:
+  postgres-data:
+  objectstore-data:
+  vault-data:
+  caddy-data:
+  caddy-config:

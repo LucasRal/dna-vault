@@ -1,6 +1,6 @@
-# Local and server runtime. Settings come from environment variables; Compose
-# reads them from .env (see .env.example). The defaults after ":-" are for
-# local development only.
+# Local runtime. Settings come from environment variables; Compose reads them
+# from .env (see .env.example). The defaults after ":-" are for local
+# development only. A server uses docker-compose.prod.yml (docs/deploy.md).
 #
 # Start-up order is driven by health checks: the api waits until the database
 # and the object store answer, not merely until their containers exist.

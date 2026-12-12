@@ -1,0 +1,49 @@
+# The proxy's routes. Copied to the server next to docker-compose.prod.yml.
+#
+# Each block starts with a public name. Naming a site this way is all it
+# takes for Caddy to get a certificate for it, renew it, and redirect
+# http:// to https://. For that to work the name must already point to this
+# server (a DNS A record) and ports 80 and 443 must be open: the issuer
+# checks that whoever asks for a certificate really controls the name.
+#
+# {$NAME} is replaced by the environment variable NAME when Caddy starts.
+
+# Headers for both sites.
+(safe_headers) {
+	header {
+		# For a year, browsers use https:// for this name without asking.
+		Strict-Transport-Security "max-age=31536000"
+		# The pages may not be shown inside another site's frame.
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		# Do not advertise which server software answers.
+		-Server
+	}
+}
+
+# The customer's portal.
+{$DOMAIN} {
+	import safe_headers
+	encode zstd gzip
+
+	# The portal has no login: its server adds the one customer token to
+	# every request. On a laptop that is fine. On the internet it would let
+	# anyone who finds the address store files and see the list. Until the
+	# portal has real accounts, the proxy asks for a password first. The
+	# hash (bcrypt) is in the environment, never the password itself.
+	basic_auth {
+		{$PORTAL_USER} {$PORTAL_PASSWORD_HASH}
+	}
+
+	reverse_proxy portal:3000
+}
+
+# The lab operator's page, on a name of its own. It has its own password
+# (OPERATOR_PASSWORD, checked by the lab itself), and its own origin: the
+# browser treats it as a different site from the portal, so a script on one
+# cannot act on the other.
+{$OPERATOR_DOMAIN} {
+	import safe_headers
+	reverse_proxy lab:8090
+}
