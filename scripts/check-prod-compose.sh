@@ -14,12 +14,14 @@ export DOMAIN=vault.example OPERATOR_DOMAIN=lab.example
 export POSTGRES_PASSWORD=p S3_ACCESS_KEY=a S3_SECRET_KEY=s CUSTOMER_TOKEN=c LAB_TOKEN=l
 export OPERATOR_PASSWORD=o PORTAL_USER=demo PORTAL_PASSWORD_HASH=h
 
-PROD="$(docker compose -f docker-compose.prod.yml config --format json)"
-DEV="$(docker compose -f docker-compose.yml config --format json)"
+# --env-file /dev/null: Compose would otherwise read the developer's own .env
+# and fill in the very values this check expects to be missing.
+PROD="$(docker compose --env-file /dev/null -f docker-compose.prod.yml config --format json)"
+DEV="$(docker compose --env-file /dev/null -f docker-compose.yml config --format json)"
 
 # A missing secret must stop Compose, not fall back to a development value.
 for secret in POSTGRES_PASSWORD S3_SECRET_KEY CUSTOMER_TOKEN LAB_TOKEN OPERATOR_PASSWORD PORTAL_PASSWORD_HASH DOMAIN IMAGE_TAG; do
-    if env -u "$secret" docker compose -f docker-compose.prod.yml config >/dev/null 2>&1; then
+    if env -u "$secret" docker compose --env-file /dev/null -f docker-compose.prod.yml config >/dev/null 2>&1; then
         echo "check-prod-compose: the file resolves without $secret; it must be required" >&2
         exit 1
     fi
