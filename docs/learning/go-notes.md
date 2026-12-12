@@ -785,3 +785,36 @@ that loops over the list wants `[]`.
 
 First seen: `api/internal/store/events.go`, `api/internal/httpapi/events.go`
 (lesson 5.2).
+
+## Asking instead of doing: the discard job
+
+A failed verification leaves a sequence in the lab's vault. The platform
+cannot delete it: it has no address for the lab (rule 2). So it does the only
+thing it can do towards the lab: it leaves a job, and waits for the lab to
+come and get it. The pattern is the same as for a write, in the other
+direction of intent: "please delete" instead of "please store".
+
+Three things to notice in the code.
+
+- **Same transaction** (`FailVerify` in `api/internal/store/jobs.go`). The
+  package becomes `failed` and the `discard` job is inserted inside one
+  `inTx`. If the insert fails, the package is not failed either, and the
+  verify job is retried. There is no state where a failed package has a
+  sequence nobody was asked to remove.
+- **A new value in a CHECK list** (`api/migrations/00007_discard_job.sql`). A
+  constraint cannot be edited: the migration drops it and adds it again with
+  the longer list. Both statements run in the migration's transaction.
+- **A small interface grows by one method** (`Vault` in
+  `lab/internal/station/station.go` gains `Delete`). The station still names
+  only what it uses; the real vault and any test fake must now have it, and
+  the compiler says so if one does not.
+
+`Delete` treats a missing file as success. A request that means "make sure it
+is gone" can then be repeated safely: if the lab deletes the file and the
+report to the platform is lost, the operator approves again, nothing is left
+to delete, and the report goes through. A repeatable operation like this is
+called idempotent.
+
+A nullable JSON field: the job's `reason` is `*string` on both sides. Without
+`omitempty`, a nil pointer is sent as `null`, so the field is always present
+and the contract can list it as required.

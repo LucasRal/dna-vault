@@ -198,6 +198,7 @@ Two rules about failure:
 
 - **A verified package never fails.** Once the read-back is confirmed, the platform starts deleting its copies, so the vault may hold the only one. If the purge is interrupted, it is retried without limit until the package is `vaulted`. The database refuses `failed` for a verified package.
 - **Failed packages are cleaned up after `FAILED_RETENTION` (24 hours by default).** Until then the upload, the design and the read stay, to look into the failure. Then the worker deletes them, sets `purged_at` and records a `package.purged` audit event. The package stays `failed`, with its reason. The rule is the same for every failure: at encoding, on the operator's rejection, or at verification.
+- **A failed verification asks the lab to discard the sequence.** By then the sequence is in the vault, and the platform cannot delete there (rule 2). In the transaction that fails the package, it queues a `discard` job. The lab pulls it; the operator approves (the vault file is deleted, a missing file is fine) or rejects with a reason (the file stays). The package is `failed` either way. Audit events: `discard.requested`, `discard.claimed`, then `package.discarded` or `discard.rejected`.
 
 Tables: `packages`, `jobs`, `recovery_requests`, `audit_events`. Users come from the identity provider (or a fixed demo user when login is cut).
 
