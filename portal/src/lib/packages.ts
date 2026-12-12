@@ -246,6 +246,12 @@ const STEPS: Record<string, Describe> = {
   "package.vaulted": { title: "Vaulted" },
   "package.failed": { title: "Failed", tone: "problem", note: (d) => text(d.reason) },
   "job.requeued": { title: "A step was retried", tone: "info" },
+  // A package that failed after its sequence was written: the lab is asked
+  // to delete it, and an operator decides.
+  "discard.requested": { title: "Lab asked to delete the sequence", tone: "info" },
+  "discard.claimed": { title: "Lab pulled the discard job", tone: "info" },
+  "package.discarded": { title: "Sequence deleted from the vault" },
+  "discard.rejected": { title: "Lab kept the sequence", tone: "info", note: (d) => text(d.reason) },
   "recovery.requested": { title: "File asked back", tone: "info" },
   "read.claimed": { title: "Lab pulled the read job", tone: "info" },
   "recovery.read": {

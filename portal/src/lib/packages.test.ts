@@ -123,6 +123,24 @@ describe("timeline", () => {
     expect(failed.note).toBe("The read could not be decoded.");
   });
 
+  it("tells what became of the sequence of a package that failed verification", () => {
+    const steps = timeline([
+      event(1, "package.failed", { step: "verify", reason: "The sequence does not match the file." }),
+      event(2, "discard.requested"),
+      event(3, "discard.claimed"),
+      event(4, "package.discarded"),
+    ]);
+    expect(steps.map((s) => s.title)).toEqual([
+      "Failed",
+      "Lab asked to delete the sequence",
+      "Lab pulled the discard job",
+      "Sequence deleted from the vault",
+    ]);
+
+    const [refused] = timeline([event(5, "discard.rejected", { reason: "Keep it." })]);
+    expect(refused).toMatchObject({ title: "Lab kept the sequence", note: "Keep it.", tone: "info" });
+  });
+
   it("shows an event it does not know by its name, never hides it", () => {
     expect(timeline([event(1, "something.new")])[0].title).toBe("something.new");
   });
