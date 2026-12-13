@@ -86,8 +86,8 @@ export function DecryptPanel({ pkg, download, save, onDownloaded }: Props) {
       <div role="status" className="flex items-start gap-2 rounded-lg border bg-background p-3">
         <CheckCircle2 aria-hidden className="mt-0.5 size-5 shrink-0 text-primary" />
         <p>
-          <strong>Decrypted and saved</strong> as <code>{phase.fileName}</code> ({phase.size.toLocaleString("en-US")}{" "}
-          bytes). The AES-GCM tag matched: this is exactly the file you encrypted.
+          <strong>Decrypted and downloaded</strong> as <code>{phase.fileName}</code> ({phase.size.toLocaleString("en-US")}{" "}
+          bytes). The seal is intact: this is exactly the file you encrypted.
         </p>
       </div>
     );
@@ -102,7 +102,8 @@ export function DecryptPanel({ pkg, download, save, onDownloaded }: Props) {
           {holding ? "Choose another key file" : "Download and decrypt: choose your key file"}
         </label>
         <p className="text-sm text-muted-foreground">
-          The key file saved when you uploaded (<code>.key.json</code>). It is read here and never sent.
+          Choose the key file you got when you stored this file (<code>.key.json</code>). It is read here and never
+          sent. This downloads the encrypted file to this page; the platform then deletes its copy.
         </p>
       </div>
       <input
@@ -134,7 +135,7 @@ export function DecryptPanel({ pkg, download, save, onDownloaded }: Props) {
 
       {holding && !working && (
         <p className="text-sm text-muted-foreground">
-          The encrypted file is held in this page; the platform has already deleted its copy. Keep this page open, or{" "}
+          The encrypted file is now only in this page. Keep this page open, or{" "}
           <Button
             variant="link"
             size="sm"

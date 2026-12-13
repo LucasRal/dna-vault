@@ -26,18 +26,20 @@ export function RecoveryCard({ pkg, children }: { pkg: Package; children?: React
 
     case "waiting_for_lab":
       return (
-        <Frame icon={<Hourglass aria-hidden className="size-5" />} title="Waiting for lab approval">
+        <Frame icon={<Hourglass aria-hidden className="size-5" />} title="Waiting for the lab to approve reading">
           <p role="status" className="text-muted-foreground">
-            Your request is recorded. Nothing is read from the vault until the lab operator approves it.
+            Your request is recorded. Nothing is read until the lab operator approves. Nothing for you to do. This
+            page updates by itself.
           </p>
         </Frame>
       );
 
     case "decoding":
       return (
-        <Frame icon={<Loader2 aria-hidden className="size-5 animate-spin" />} title="Decoding the lab's read">
+        <Frame icon={<Loader2 aria-hidden className="size-5 animate-spin" />} title="Correcting the lab's read">
           <p role="status" className="text-muted-foreground">
-            The lab read the sequence with {percent(view.errorRate)} of wrong letters. The codec is repairing it.
+            The lab read the DNA with {percent(view.errorRate)} of its letters misread. The errors are being
+            corrected. Nothing for you to do.
           </p>
         </Frame>
       );
@@ -47,13 +49,13 @@ export function RecoveryCard({ pkg, children }: { pkg: Package; children?: React
         <Frame
           icon={<CheckCircle2 aria-hidden className="size-5 text-primary" />}
           title="Recovered intact"
-          description="Every wrong letter was corrected, and the result has the checksum of what you uploaded."
+          description="Every reading error was corrected. The file is identical to the one you uploaded."
         >
           <Numbers errorRate={view.errorRate} seed={view.seed} report={view.report} />
           {view.downloadedAt && (
             <p className="text-sm text-muted-foreground">
-              Downloaded at {new Date(view.downloadedAt).toLocaleTimeString()}. The platform deleted its copy; the DNA
-              stays in the vault.
+              Encrypted file fetched to this page at {new Date(view.downloadedAt).toLocaleTimeString("en-GB")}. The
+              platform deleted its copy; the DNA stays in the vault.
             </p>
           )}
           {children}
@@ -62,19 +64,24 @@ export function RecoveryCard({ pkg, children }: { pkg: Package; children?: React
 
     case "failed":
       return (
-        <Frame icon={<TriangleAlert aria-hidden className="size-5 text-destructive" />} title="Recovery failed">
-          <Alert variant="destructive">
-            <AlertTitle>The file could not be recovered from this read</AlertTitle>
-            <AlertDescription>{view.reason}</AlertDescription>
-          </Alert>
-          <Numbers errorRate={view.errorRate} seed={view.seed} report={view.report} />
-          <p className="text-sm">
+        <Frame
+          icon={<TriangleAlert aria-hidden className="size-5 text-destructive" />}
+          title="This read failed. Your file is still safe."
+        >
+          {/* First what the customer needs to know, then the reason, then
+              the numbers. */}
+          <p>
             <strong>Nothing was delivered.</strong>{" "}
             <span className="text-muted-foreground">
               A file that cannot be fully repaired is never handed over. The DNA in the vault is untouched: you can ask
               again.
             </span>
           </p>
+          <Alert variant="destructive">
+            <AlertTitle>Why this read failed</AlertTitle>
+            <AlertDescription>{view.reason}</AlertDescription>
+          </Alert>
+          <Numbers errorRate={view.errorRate} seed={view.seed} report={view.report} />
         </Frame>
       );
   }
@@ -101,38 +108,34 @@ function Numbers(props: { errorRate: number | null; seed: number | null; report:
   const failed = report !== null && report.failed_blocks > 0;
   return (
     <dl className="grid grid-cols-3 gap-3">
-      <Figure label="Read errors" testId="error-rate" value={props.errorRate === null ? "—" : percent(props.errorRate)}>
-        {props.seed !== null && `seed ${props.seed}`}
-      </Figure>
+      <Figure label="DNA letters misread" testId="error-rate" value={props.errorRate === null ? "—" : percent(props.errorRate)} />
       <Figure
-        label="Wrong bytes corrected"
+        label="Errors corrected"
         testId="corrected-bytes"
         value={report ? report.corrected_bytes.toLocaleString("en-US") : "—"}
       >
-        {failed && "in the blocks that could be repaired"}
+        {failed && "in the parts that could be repaired"}
       </Figure>
-      <Figure
-        label="Blocks"
-        testId="blocks"
-        small
-        value={
-          report === null
-            ? "—"
-            : failed
-              ? `${report.failed_blocks} of ${report.blocks} beyond repair`
-              : `${report.blocks} of ${report.blocks} repaired`
-        }
-      />
+      {/* The verdict first, the count under it. */}
+      <Figure label="File check" testId="file-check" value={report === null ? "—" : failed ? "Failed" : "Passed"}>
+        {report !== null && (
+          <span data-testid="blocks">
+            {failed
+              ? `${report.failed_blocks} of ${report.blocks} parts beyond repair`
+              : `${report.blocks} of ${report.blocks} parts repaired`}
+          </span>
+        )}
+      </Figure>
     </dl>
   );
 }
 
-function Figure(props: { label: string; value: string; testId: string; small?: boolean; children?: ReactNode }) {
+function Figure(props: { label: string; value: string; testId: string; children?: ReactNode }) {
   return (
     <div className="rounded-lg border bg-background p-3">
       <dt className="text-xs text-muted-foreground">{props.label}</dt>
       <dd>
-        <span data-testid={props.testId} className={(props.small ? "text-base" : "text-2xl") + " font-semibold tabular-nums"}>
+        <span data-testid={props.testId} className="text-2xl font-semibold tabular-nums">
           {props.value}
         </span>
         {props.children && <span className="block text-xs text-muted-foreground">{props.children}</span>}

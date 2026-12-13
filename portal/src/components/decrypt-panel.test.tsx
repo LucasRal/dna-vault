@@ -60,7 +60,7 @@ describe("DecryptPanel", () => {
 
     choose(keyFile.replace(pkg.id, "11111111-2222-4333-8444-555555555555"));
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(/another package/i);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/belongs to another file/i);
     expect(download).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });
@@ -90,7 +90,7 @@ describe("DecryptPanel", () => {
 
     choose(keyFile);
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(/not the bytes you uploaded/i);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/not the one you uploaded/i);
     expect(save).not.toHaveBeenCalled();
   });
 
