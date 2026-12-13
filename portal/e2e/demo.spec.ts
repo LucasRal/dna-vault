@@ -106,7 +106,19 @@ test("store a file, recover it at 1%, and get nothing at 4%", async ({ browser }
     const job = jobOf(lab, packageId);
     await expect(job).toContainText("Write a sequence to the vault");
     await picture(lab, "2-operator-write-job");
-    await job.getByRole("button", { name: "Approve" }).click();
+
+    // Preview: the first strands of the design, and nothing is written.
+    await job.getByRole("button", { name: "Preview" }).click();
+    await expect(lab.locator("#preview")).toContainText("Not written yet");
+    await expect(lab.locator("#preview")).toContainText(">strand_000001");
+    await expect(status(portal)).toHaveAttribute("data-status", "awaiting_write");
+    await picture(lab, "2b-operator-preview");
+
+    // Print: the page stays, and shows the strands going through.
+    await job.getByRole("button", { name: "Print" }).click();
+    await expect(job.getByRole("progressbar")).toBeVisible();
+    await expect(job).toContainText("Printing strand");
+    await picture(lab, "2c-operator-printing");
   });
 
   await test.step("the package is vaulted: design purged, platform copies deleted", async () => {

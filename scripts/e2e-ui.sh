@@ -28,7 +28,7 @@ else
     export POSTGRES_PORT=26432 S3_PORT=29333 API_PORT=29080 LAB_PORT=29090 PORTAL_PORT=24000
     export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
     export CUSTOMER_TOKEN=e2e-ui-customer-token MAX_UPLOAD_MB=1
-    export LAB_TOKEN=e2e-ui-lab-token OPERATOR_PASSWORD=e2e-ui-operator-password LAB_POLL_INTERVAL=1s
+    export LAB_TOKEN=e2e-ui-lab-token OPERATOR_PASSWORD=e2e-ui-operator-password LAB_POLL_INTERVAL=1s LAB_PRINT_DURATION=4s
 
     cleanup() {
         status=$?

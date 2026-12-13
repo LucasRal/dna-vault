@@ -24,6 +24,9 @@ export POSTGRES_PORT=25432 S3_PORT=28333 API_PORT=28080 LAB_PORT=28090 PORTAL_PO
 export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
 export CUSTOMER_TOKEN=e2e-customer-token MAX_UPLOAD_MB=1
 export LAB_TOKEN=e2e-lab-token OPERATOR_PASSWORD=e2e-operator-password LAB_POLL_INTERVAL=1s
+# A write is made to last 2 seconds (the print simulation), enough to check
+# that it is on without slowing the run down much.
+export LAB_PRINT_DURATION=2s
 # A failed package keeps its files for 24 hours by default. Two minutes here,
 # so that the last step can watch them go.
 export FAILED_RETENTION=2m
@@ -209,9 +212,26 @@ grep -q '"status":"awaiting_write"' <(curl -sS -H "$AUTH" "$API/packages/$ID") |
     || fail "the lab fetched the design before any approval"
 echo "job $JOB waits on the operator page; vault empty, package still awaiting_write"
 
-step "The operator approves: the sequence lands in the vault"
+step "The operator previews the design: its first strands are shown, and nothing is written"
+# The preview of a write job asks the platform for the design, on the
+# operator's click. It is a look, not a decision.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" "$LAB/jobs/$JOB/preview")"
+[ "$STATUS" = 405 ] || fail "a GET of the job preview answered $STATUS, want 405"
+STATUS="$(curl -sS -o "$WORK/preview.html" -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB/preview")"
+[ "$STATUS" = 200 ] || fail "the preview answered $STATUS, want 200: $(cat "$WORK/preview.html")"
+grep -q 'Not written yet' "$WORK/preview.html" || fail "the preview does not say the design is not written yet"
+grep -q "<code>$(sed -n 2p "$WORK/design.fasta")</code>" "$WORK/preview.html" || fail "the preview does not show the first strand of the design"
+docker compose exec -T lab test ! -e "/vault/$ID.fasta" || fail "a preview wrote to the vault"
+grep -q '"status":"awaiting_write"' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "a preview moved the package"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action = 'design.fetched'")" = 1 ] \
+    || fail "the preview's fetch is not in the audit trail"
+echo "previewed: the first strand matches the design; vault empty, package still awaiting_write"
+
+step "The operator prints: the sequence lands in the vault"
+PRINT_STARTED="$(date +%s)"
 STATUS="$(curl -sS -o "$WORK/approve.html" -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB/approve")"
 [ "$STATUS" = 303 ] || fail "approving answered $STATUS, want 303: $(cat "$WORK/approve.html")"
+[ $(( $(date +%s) - PRINT_STARTED )) -ge 1 ] || fail "the print took no time: the simulation is off"
 # The worker may verify within a second, so the package is written or, already,
 # vaulted. What the audit trail must show either way is that it was written.
 grep -Eq '"status":"(written|vaulted)"' <(curl -sS -H "$AUTH" "$API/packages/$ID") \
@@ -221,8 +241,14 @@ VAULT_SHA="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' '
 [ "$VAULT_SHA" = "$(sha256_of "$WORK/design.fasta")" ] || fail "the vault file differs from the design"
 [ "$(psql_count "SELECT count(*) FROM jobs WHERE package_id = '$ID' AND kind = 'write' AND status = 'done'")" = 1 ] \
     || fail "the write job is not done"
-[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action IN ('design.fetched', 'reads.received', 'package.written')")" = 3 ] \
-    || fail "the fetch, the read-back and the write are not in the audit trail"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND actor = 'lab' AND action IN ('design.fetched', 'reads.received', 'package.written')")" = 4 ] \
+    || fail "the two fetches (preview, print), the read-back and the write are not in the audit trail"
+# The stored sequence can be looked at too, straight from the vault.
+curl -sS --user "$OPERATOR" "$LAB/vault/$ID" > "$WORK/stored.html"
+grep -q 'In the vault' "$WORK/stored.html" && grep -q "<code>$(sed -n 2p "$WORK/design.fasta")</code>" "$WORK/stored.html" \
+    || fail "the preview of the stored sequence does not show its first strand"
+[ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action = 'design.fetched'")" = 2 ] \
+    || fail "the preview of a stored sequence asked the platform for the design"
 # The vault is the lab's alone: no other container has it.
 for service in api worker; do
     docker compose exec -T "$service" test ! -e /vault || fail "the $service container can see /vault"
