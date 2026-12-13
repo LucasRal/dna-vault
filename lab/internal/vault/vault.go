@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,12 +29,26 @@ const extension = ".fasta"
 // Vault is a folder of sequences.
 type Vault struct {
 	dir string
+
+	// Counting the strands of a sequence means reading the whole file, and
+	// the operator page lists the vault every few seconds. A stored file
+	// never changes (see Save), so each count is done once and kept, with
+	// the size and the time of the file it was made for.
+	mu     sync.Mutex
+	counts map[string]counted // by package id; protected by mu
+}
+
+type counted struct {
+	size    int64
+	stored  time.Time
+	strands int
 }
 
 // Item is one stored sequence.
 type Item struct {
 	PackageID string
 	Size      int64
+	Strands   int // how many strands the sequence has
 	StoredAt  time.Time
 }
 
@@ -163,8 +178,54 @@ func (v *Vault) List() ([]Item, error) {
 		if err != nil {
 			continue // removed between the listing and now
 		}
-		items = append(items, Item{PackageID: id, Size: info.Size(), StoredAt: info.ModTime()})
+		items = append(items, Item{
+			PackageID: id, Size: info.Size(), StoredAt: info.ModTime(),
+			Strands: v.strands(id, info.Size(), info.ModTime()),
+		})
 	}
 	sort.Slice(items, func(a, b int) bool { return items[a].StoredAt.After(items[b].StoredAt) })
 	return items, nil
+}
+
+// strands returns how many strands a stored sequence has. It counts once per
+// stored file: a sequence stored again under the same id has another size
+// or time, and is counted again.
+func (v *Vault) strands(id string, size int64, stored time.Time) int {
+	v.mu.Lock()
+	known, found := v.counts[id]
+	v.mu.Unlock()
+	if found && known.size == size && known.stored.Equal(stored) {
+		return known.strands
+	}
+
+	file, err := os.Open(v.Path(id))
+	if err != nil {
+		return 0 // removed since the listing; the next listing will not have it
+	}
+	defer file.Close()
+
+	// A strand begins with ">" at the start of a line. The file is read in
+	// blocks, so a sequence of any size is counted without loading it whole.
+	count, lineStart := 0, true
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := file.Read(buf)
+		for _, c := range buf[:n] {
+			if lineStart && c == '>' {
+				count++
+			}
+			lineStart = c == '\n'
+		}
+		if err != nil {
+			break // io.EOF, or a read error: keep what was counted
+		}
+	}
+
+	v.mu.Lock()
+	if v.counts == nil {
+		v.counts = map[string]counted{}
+	}
+	v.counts[id] = counted{size: size, stored: stored, strands: count}
+	v.mu.Unlock()
+	return count
 }

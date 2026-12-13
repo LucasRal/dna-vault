@@ -185,3 +185,31 @@ func TestDeleteRefusesAnythingThatIsNotAPackageID(t *testing.T) {
 		t.Errorf("a file outside the vault was touched: %v", err)
 	}
 }
+
+func TestTheListSaysHowManyStrandsEachSequenceHas(t *testing.T) {
+	v := open(t)
+	const id = "11111111-1111-4111-8111-111111111111"
+	if _, err := v.Save(id, strings.NewReader(">strand_000001\nACGT\n>strand_000002\nTTGA\n>strand_000003\nGGCC\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Twice: the second listing answers from what the first one counted.
+	for range 2 {
+		items, err := v.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0].Strands != 3 {
+			t.Fatalf("items = %+v, want one sequence of 3 strands", items)
+		}
+	}
+
+	// A sequence stored again under the same id is counted again.
+	if _, err := v.Save(id, strings.NewReader(">strand_000001\nACGT\n")); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := v.List()
+	if len(items) != 1 || items[0].Strands != 1 {
+		t.Errorf("after storing again: %+v, want 1 strand", items)
+	}
+}
