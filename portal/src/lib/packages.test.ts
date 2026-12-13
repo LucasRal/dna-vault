@@ -93,14 +93,14 @@ describe("timeline", () => {
 
     expect(steps.map((s) => s.title)).toEqual([
       "Encrypted file received",
-      "Encoded as DNA",
-      "Sent to the lab's queue",
-      "Lab took the design",
-      "Read received from the lab",
+      "Converted to DNA",
+      "Sent to the lab",
+      "Lab fetched the DNA sequence",
+      "Lab sent back what it wrote, to be checked",
       "Written to the vault",
-      "Read-back verified",
+      "Check passed",
       "Platform copies deleted",
-      "Vaulted",
+      "Stored as DNA",
     ]);
     expect(steps[1].note).toBe("4,454 strands");
     expect(steps.every((s) => s.tone === "ok")).toBe(true);
@@ -112,8 +112,8 @@ describe("timeline", () => {
       event(11, "recovery.read", { error_rate: 0.04, seed: 42 }),
       event(12, "recovery.failed", { reason: "445 of 524 blocks could not be repaired." }),
     ]);
-    expect(asked.title).toBe("File asked back");
-    expect(read.note).toBe("4% read errors, seed 42");
+    expect(asked.title).toBe("You asked for the file back");
+    expect(read.note).toBe("4% of letters misread · seed 42");
     expect(failed).toMatchObject({ tone: "problem", note: "445 of 524 blocks could not be repaired." });
   });
 
@@ -132,13 +132,31 @@ describe("timeline", () => {
     ]);
     expect(steps.map((s) => s.title)).toEqual([
       "Failed",
-      "Lab asked to delete the sequence",
-      "Lab pulled the discard job",
-      "Sequence deleted from the vault",
+      "Lab asked to delete the DNA",
+      "Lab saw the delete request",
+      "DNA deleted from the vault",
     ]);
 
     const [refused] = timeline([event(5, "discard.rejected", { reason: "Keep it." })]);
-    expect(refused).toMatchObject({ title: "Lab kept the sequence", note: "Keep it.", tone: "info" });
+    expect(refused).toMatchObject({ title: "Lab kept the DNA", note: "Keep it.", tone: "info" });
+  });
+
+  it("says who did each step in plain words: you, the lab or the platform", () => {
+    const steps = timeline([
+      { ...event(1, "package.uploaded"), actor: "customer:demo" },
+      { ...event(2, "package.encoded"), actor: "worker" },
+      { ...event(3, "write.claimed"), actor: "lab" },
+    ]);
+    expect(steps.map((s) => s.who)).toEqual(["you", "the platform", "the lab"]);
+  });
+
+  it("names the lab's read by what it is for: the check of a write, or a recovery", () => {
+    const [afterWrite, forRecovery] = timeline([
+      event(1, "reads.received", { job_id: "j1" }),
+      event(2, "reads.received", { job_id: "j2", error_rate: 0.01, seed: 7 }),
+    ]);
+    expect(afterWrite.title).toBe("Lab sent back what it wrote, to be checked");
+    expect(forRecovery.title).toBe("Lab sent its read of the DNA");
   });
 
   it("shows an event it does not know by its name, never hides it", () => {

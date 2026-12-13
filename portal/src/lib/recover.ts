@@ -46,7 +46,7 @@ export async function readKeyFile(keyFileText: string, pkg: Pick<Package, "id">)
   if (info.packageId !== pkg.id) {
     throw new RecoverError(
       "other_package",
-      `This key file is for another package (${info.packageId}, "${info.fileName}"). Choose the key file saved when this package was uploaded.`,
+      `This key file belongs to another file ("${info.fileName}"). Choose the one you got when you stored this file.`,
     );
   }
   return { key: info.key, fileName: info.fileName };
@@ -61,7 +61,7 @@ export async function decryptRecovered(
   if ((await sha256Hex(encrypted)) !== pkg.sha256) {
     throw new RecoverError(
       "changed_bytes",
-      "The downloaded data is not the bytes you uploaded: its checksum is different. Nothing was saved. Ask for the file again.",
+      "The downloaded file is not the one you uploaded: its fingerprint is different. Nothing was decrypted. Ask for the file again.",
     );
   }
   try {
@@ -72,7 +72,7 @@ export async function decryptRecovered(
     // checksum matched, so the data is what was uploaded: it is the key.
     throw new RecoverError(
       "wrong_key",
-      "This key does not open this file. Nothing was saved. Choose the key file saved when this package was uploaded.",
+      "This key does not open this file. Nothing was decrypted. Choose the key file you got when you stored this file.",
     );
   }
 }

@@ -46,7 +46,9 @@ describe("openRecovered", () => {
     const attempt = openRecovered({ keyFileText: otherKeyFile, encrypted, pkg });
 
     expect(await kindOf(attempt)).toBe("other_package");
-    await expect(attempt).rejects.toThrow(/11111111-2222-4333-8444-555555555555/);
+    // By the name of the file it opens: a name the customer recognises,
+    // where an id would mean nothing to them.
+    await expect(attempt).rejects.toThrow(/belongs to another file \("[^"]+"\)/);
   });
 
   it("a wrong key gives an error, never bytes", async () => {

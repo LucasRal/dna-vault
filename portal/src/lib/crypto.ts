@@ -173,10 +173,10 @@ export async function importKeyFile(text: string): Promise<KeyFileInfo & { key: 
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new KeyFileError("This is not a key file: it is not JSON.");
+    throw new KeyFileError("This is not a key file. Choose the .key.json file you got when you stored this file.");
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new KeyFileError("This is not a key file.");
+    throw new KeyFileError("This is not a key file. Choose the .key.json file you got when you stored this file.");
   }
   const file = parsed as Record<string, unknown>;
 
@@ -187,7 +187,7 @@ export async function importKeyFile(text: string): Promise<KeyFileInfo & { key: 
     throw new KeyFileError("This key file is for another algorithm.");
   }
   if (typeof file.package_id !== "string" || !UUID.test(file.package_id)) {
-    throw new KeyFileError("This key file does not name a package.");
+    throw new KeyFileError("This key file does not say which file it opens.");
   }
   if (typeof file.file_name !== "string" || file.file_name === "") {
     throw new KeyFileError("This key file does not name a file.");

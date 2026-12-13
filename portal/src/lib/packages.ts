@@ -226,44 +226,67 @@ const count = (n: unknown) => (typeof n === "number" ? n.toLocaleString("en-US")
 export const percent = (rate: number) => `${Number((rate * 100).toFixed(2))}%`;
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
 
-type Describe = { title: string; tone?: TimelineStep["tone"]; note?: (detail: Record<string, unknown>) => string | undefined };
+type Describe = {
+  title: string;
+  /** For an action whose meaning depends on its detail; wins over `title`. */
+  titleFor?: (detail: Record<string, unknown>) => string;
+  tone?: TimelineStep["tone"];
+  note?: (detail: Record<string, unknown>) => string | undefined;
+};
 
 // One entry per audit action. The titles are the demo's steps, in the words
 // used when presenting it.
+//
+// THE WORDS. One word per thing, on every screen: the customer stores a
+// "file"; what the lab writes is "DNA" (a "DNA sequence" when the letters
+// are meant); the two other parties are "the platform" and "the lab". Plain
+// verbs: "delete" (not purge), "check" (not verify), "errors" (not wrong
+// bytes). The platform's own names (package, design, read-back) stay in the
+// code and in the API; they do not appear on the screen.
 const STEPS: Record<string, Describe> = {
   "package.uploaded": { title: "Encrypted file received" },
-  "package.encoded": { title: "Encoded as DNA", note: (d) => (count(d.strand_count) ? `${count(d.strand_count)} strands` : undefined) },
-  "package.awaiting_write": { title: "Sent to the lab's queue" },
-  "write.claimed": { title: "Lab pulled the write job", tone: "info" },
-  "design.fetched": { title: "Lab took the design" },
-  "reads.received": { title: "Read received from the lab" },
+  "package.encoded": { title: "Converted to DNA", note: (d) => (count(d.strand_count) ? `${count(d.strand_count)} strands` : undefined) },
+  "package.awaiting_write": { title: "Sent to the lab" },
+  "write.claimed": { title: "Lab saw the write request", tone: "info" },
+  // Recorded each time the lab fetches the sequence: for a preview, and
+  // for the write itself. So it does not say "started writing".
+  "design.fetched": { title: "Lab fetched the DNA sequence" },
+  // The lab sends a read in two situations. After a write: what it reads
+  // back from the vault, for the platform to check. For a recovery: its
+  // read with errors, which carries the error rate.
+  "reads.received": {
+    title: "Lab sent back what it wrote, to be checked",
+    titleFor: (d) => (typeof d.error_rate === "number" ? "Lab sent its read of the DNA" : "Lab sent back what it wrote, to be checked"),
+  },
   "package.written": { title: "Written to the vault" },
-  "package.verified": { title: "Read-back verified" },
+  "package.verified": { title: "Check passed" },
   "package.purged": {
     title: "Platform copies deleted",
-    note: (d) => (d.reason === "failed" ? "After the retention of a failed package" : undefined),
+    note: (d) => (d.reason === "failed" ? "After the waiting period of a file that failed" : undefined),
   },
-  "package.vaulted": { title: "Vaulted" },
+  "package.vaulted": { title: "Stored as DNA" },
   "package.failed": { title: "Failed", tone: "problem", note: (d) => text(d.reason) },
   "job.requeued": { title: "A step was retried", tone: "info" },
   // A package that failed after its sequence was written: the lab is asked
   // to delete it, and an operator decides.
-  "discard.requested": { title: "Lab asked to delete the sequence", tone: "info" },
-  "discard.claimed": { title: "Lab pulled the discard job", tone: "info" },
-  "package.discarded": { title: "Sequence deleted from the vault" },
-  "discard.rejected": { title: "Lab kept the sequence", tone: "info", note: (d) => text(d.reason) },
-  "recovery.requested": { title: "File asked back", tone: "info" },
-  "read.claimed": { title: "Lab pulled the read job", tone: "info" },
+  "discard.requested": { title: "Lab asked to delete the DNA", tone: "info" },
+  "discard.claimed": { title: "Lab saw the delete request", tone: "info" },
+  "package.discarded": { title: "DNA deleted from the vault" },
+  "discard.rejected": { title: "Lab kept the DNA", tone: "info", note: (d) => text(d.reason) },
+  "recovery.requested": { title: "You asked for the file back", tone: "info" },
+  "read.claimed": { title: "Lab saw the read request", tone: "info" },
   "recovery.read": {
-    title: "Lab read the sequence",
+    title: "Lab read the DNA",
     note: (d) =>
-      typeof d.error_rate === "number" ? `${percent(d.error_rate)} read errors${d.seed !== undefined ? `, seed ${String(d.seed)}` : ""}` : undefined,
+      typeof d.error_rate === "number"
+        ? `${percent(d.error_rate)} of letters misread${d.seed !== undefined ? ` · seed ${String(d.seed)}` : ""}`
+        : undefined,
   },
   "recovery.restored": {
     title: "Recovered intact",
     note: (d) => {
       const report = d.report as Partial<DecodeReport> | undefined;
-      return count(report?.corrected_bytes) ? `${count(report?.corrected_bytes)} wrong bytes corrected` : undefined;
+      return count(report?.corrected_bytes) ? `${count(report?.corrected_bytes)} errors corrected` : undefined;
     },
   },
   "recovery.failed": {
@@ -274,6 +297,13 @@ const STEPS: Record<string, Describe> = {
   "recovery.downloaded": { title: "Downloaded; platform copy deleted" },
   "recovery.expired": { title: "Not downloaded in time; platform copy deleted", tone: "info" },
 };
+
+/** The audit trail's actors, as the three parties the customer knows. */
+function who(actor: string): string {
+  if (actor.startsWith("customer")) return "you";
+  if (actor === "lab") return "the lab";
+  return "the platform"; // the API and its worker
+}
 
 /**
  * Turns the audit events into the lines of the timeline. An action this page
@@ -286,9 +316,9 @@ export function timeline(events: PackageEvent[]): TimelineStep[] {
     return {
       id: event.id,
       at: event.created_at,
-      title: known?.title ?? event.action,
+      title: known?.titleFor?.(event.detail ?? {}) ?? known?.title ?? event.action,
       note: known?.note?.(event.detail ?? {}),
-      who: event.actor.startsWith("customer") ? "you" : event.actor,
+      who: who(event.actor),
       tone: known?.tone ?? (known ? "ok" : "info"),
     };
   });
