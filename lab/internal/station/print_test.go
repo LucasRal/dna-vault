@@ -198,8 +198,8 @@ func TestPreviewShowsOnlyTheFirstStrands(t *testing.T) {
 	if !preview.FromVault || len(preview.Strands) != PreviewStrands || preview.Total != 12 {
 		t.Errorf("from vault %v, %d strands shown of %d; want true, %d of 12", preview.FromVault, len(preview.Strands), preview.Total, PreviewStrands)
 	}
-	if preview.Strands[4].Title != "strand_000005" {
-		t.Errorf("fifth strand = %q, want strand_000005", preview.Strands[4].Title)
+	if last := preview.Strands[PreviewStrands-1].Title; last != "strand_000003" {
+		t.Errorf("last strand shown = %q, want strand_000003", last)
 	}
 	if designs, _, _ := p.calls(); designs != 1 {
 		t.Errorf("a preview of a stored sequence asked the platform: %d design calls, want 1 (the print)", designs)

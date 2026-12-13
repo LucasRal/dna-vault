@@ -112,7 +112,7 @@ func (s *Station) setPrinted(jobID string, printed int) {
 // PREVIEWS
 
 // PreviewStrands is how many strands a preview shows.
-const PreviewStrands = 5
+const PreviewStrands = 3
 
 // Strand is one strand of a sequence: its title and its letters.
 type Strand struct {
