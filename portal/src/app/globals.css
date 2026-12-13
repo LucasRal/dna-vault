@@ -4,6 +4,12 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* "roomy": a window with enough room for the two-column layout and its
+   height-limited panels (at least 900px wide AND 700px high). Below that,
+   everything is one column and the page scrolls as usual. One rule, used as
+   a prefix (roomy:max-h-60), so the two layouts cannot drift apart. */
+@custom-variant roomy (@media (min-width: 900px) and (min-height: 700px));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -128,5 +134,25 @@
   }
   html {
     @apply font-sans;
+  }
+}
+/* A brief highlight on something that just changed (a status badge, a step
+   of the demo), so a room watching a projector does not miss the moment.
+   It plays once, when the element is drawn. Not at all for people who asked
+   their system for less motion. */
+@keyframes changed {
+  from {
+    box-shadow: 0 0 0 0.35rem color-mix(in oklab, var(--primary) 35%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.changed {
+  animation: changed 1.4s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .changed {
+    animation: none;
   }
 }
