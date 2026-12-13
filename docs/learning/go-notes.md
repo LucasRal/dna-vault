@@ -818,3 +818,32 @@ called idempotent.
 A nullable JSON field: the job's `reason` is `*string` on both sides. Without
 `omitempty`, a nil pointer is sent as `null`, so the field is always present
 and the contract can list it as required.
+
+## A reader that wraps a reader: the print simulation
+
+`io.Reader` is one method, `Read`. Any type with that method can stand where
+a reader is expected. The print simulation (`lab/internal/station/print.go`)
+uses this: `printer` holds the design's reader and has its own `Read`, which
+passes the bytes on, counts the strands that went through, and waits when the
+copy is ahead of its schedule. `vault.Save` receives it as a plain reader and
+does not know it is there.
+
+Three things follow from that shape.
+
+- **The bytes cannot change.** The printer only looks at them on the way
+  through. A test reads a design through it and compares the result.
+- **The vault's guarantee is kept.** `Save` still writes to a temporary file
+  and renames it at the end, so during a print the vault holds nothing of
+  that package.
+- **Time is a parameter.** The printer gets its clock (`now`) and its wait
+  (`pause`) as functions. The program passes the real ones; the tests pass
+  their own, so a "10 second" print is tested in no time, and a test can look
+  at the vault in the middle of a print.
+
+On the page, Print and Preview are sent by the script (`fetch`) so the page
+stays and the refresh can show the progress. They remain ordinary forms: the
+same POST works without the script, and with `curl`.
+
+The preview of a write job fetches the design from the platform. It is a
+POST, because a GET must never set off a request to the platform, and it
+runs only on the operator's click: polling never fetches a design.
