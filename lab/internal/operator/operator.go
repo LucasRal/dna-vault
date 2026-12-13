@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ type Desk interface {
 	Waiting() []station.Waiting
 	Approve(ctx context.Context, jobID string, read station.ReadOptions) error
 	Reject(ctx context.Context, jobID, reason string) error
+	PreviewJob(ctx context.Context, jobID string) (station.Preview, error)
+	PreviewStored(packageID string) (station.Preview, error)
 }
 
 // VaultLister is what the page needs from the vault.
@@ -62,6 +65,7 @@ var page = template.Must(template.New("page").Parse(pageHTML))
 // The data the template is filled with.
 type pageData struct {
 	Problem string
+	Preview *station.Preview // the sequence the operator asked to look at
 	Waiting []waitingRow
 	Vault   []vaultRow
 }
@@ -72,6 +76,8 @@ type waitingRow struct {
 	ClaimedAt           string
 	Busy                bool
 	LastError           string
+	IsWrite             bool   // a write job: the approval is called Print
+	Printed             int    // a write being carried out: strands so far
 	IsRead              bool   // a read job: show the error rate and the seed
 	IsDiscard           bool   // a discard job: show why, and what Approve does
 	Reason              string // a discard job: the platform's reason
@@ -112,6 +118,12 @@ func New(desk Desk, v VaultLister, password string) http.Handler {
 	mux.HandleFunc("GET /{$}", h.show)
 	mux.HandleFunc("POST /jobs/{id}/approve", h.approve)
 	mux.HandleFunc("POST /jobs/{id}/reject", h.reject)
+	// Previews change nothing in the lab. The one of a job is still a POST:
+	// for a write job it asks the platform for the design, and that must
+	// come from a click, never from a link being followed or prefetched.
+	// The one of a stored sequence only reads the vault: a plain GET.
+	mux.HandleFunc("POST /jobs/{id}/preview", h.previewJob)
+	mux.HandleFunc("GET /vault/{id}", h.previewStored)
 
 	// Basic auth has one weak spot. The browser attaches the password to
 	// every request to this page, including one triggered by a form on
@@ -155,7 +167,34 @@ func (h *handlers) show(w http.ResponseWriter, _ *http.Request) {
 	h.render(w, http.StatusOK, "")
 }
 
-// approve handles the Approve button.
+// previewJob handles the Preview button of a waiting job.
+func (h *handlers) previewJob(w http.ResponseWriter, r *http.Request) {
+	preview, err := h.desk.PreviewJob(r.Context(), r.PathValue("id"))
+	h.showPreview(w, preview, err)
+}
+
+// previewStored handles the preview link of a sequence in the vault.
+func (h *handlers) previewStored(w http.ResponseWriter, r *http.Request) {
+	preview, err := h.desk.PreviewStored(r.PathValue("id"))
+	h.showPreview(w, preview, err)
+}
+
+// showPreview renders the page with a preview on it, or says why not.
+func (h *handlers) showPreview(w http.ResponseWriter, preview station.Preview, err error) {
+	switch {
+	case err == nil:
+		h.renderWith(w, http.StatusOK, "", &preview)
+	case errors.Is(err, station.ErrNotWaiting):
+		h.render(w, http.StatusNotFound, "That job is no longer waiting. It may already have been decided.")
+	case errors.Is(err, os.ErrNotExist):
+		h.render(w, http.StatusNotFound, "That sequence is not in the vault.")
+	default:
+		slog.Error("preview failed", "error", err)
+		h.render(w, http.StatusBadGateway, "The preview could not be shown: "+err.Error())
+	}
+}
+
+// approve handles the Approve button (called Print on a write job).
 func (h *handlers) approve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := decisionContext(r)
 	defer cancel()
@@ -257,13 +296,19 @@ func (h *handlers) afterDecision(w http.ResponseWriter, r *http.Request, decisio
 
 // render writes the page with the given status and an optional problem line.
 func (h *handlers) render(w http.ResponseWriter, status int, problem string) {
-	data := pageData{Problem: problem}
+	h.renderWith(w, status, problem, nil)
+}
+
+// renderWith is render, with a preview to show above the lists.
+func (h *handlers) renderWith(w http.ResponseWriter, status int, problem string, preview *station.Preview) {
+	data := pageData{Problem: problem, Preview: preview}
 	for _, wait := range h.desk.Waiting() {
 		data.Waiting = append(data.Waiting, waitingRow{
 			ID: wait.Job.ID, Kind: wait.Job.Kind, PackageID: wait.Job.PackageID,
 			StrandCount: wait.Job.StrandCount,
 			ClaimedAt:   wait.Job.ClaimedAt.UTC().Format(timeFormat),
 			Busy:        wait.Busy, LastError: wait.LastError,
+			IsWrite: wait.Job.Kind == "write", Printed: wait.Printed,
 			IsRead: wait.Job.Kind == "read", Seed: wait.Seed,
 			IsDiscard: wait.Job.Kind == "discard", Reason: reasonOf(wait.Job),
 			MaxPercent: station.MaxErrorRate * 100,

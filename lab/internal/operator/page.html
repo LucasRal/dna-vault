@@ -24,6 +24,13 @@
   .hint { color: #5a6676; font-size: .9rem; margin: .5rem 0 0; }
   .problem { background: #fdecec; border: 1px solid #e0a3a3; border-radius: 6px; padding: .5rem .75rem; margin: 0 0 1rem; }
   .empty { color: #5a6676; }
+  progress { width: 100%; height: 1rem; }
+  .preview { border: 1px solid #9aa5b4; border-radius: 8px; padding: 1rem; margin: 1rem 0; background: #f7f9fb; }
+  .preview h2 { margin-top: 0; }
+  .strand { margin: .75rem 0 0; }
+  .strand code { display: block; overflow-wrap: anywhere; }
+  .strand .title { color: #5a6676; }
+  a { color: inherit; }
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid #e3e7ed; }
   th { color: #5a6676; font-weight: normal; }
@@ -37,6 +44,21 @@
      ESCAPED for the place it lands in: text, an attribute or a URL. A value
      such as <script> is shown as those characters, never run. */}}
 {{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
+
+{{/* The sequence the operator asked to look at. It sits outside #live, so
+     the refresh below leaves it in place. */}}
+<div id="preview">
+{{with .Preview}}
+<section class="preview">
+  <h2>Preview of <code>{{.PackageID}}</code></h2>
+  <p class="lead">{{if .FromVault}}In the vault: this is the stored sequence.{{else}}Not written yet: this is the design the platform asks you to print. Nothing was stored.{{end}}
+  First {{len .Strands}} of {{.Total}} strands. <a href="/">Close</a></p>
+  {{range .Strands}}
+  <p class="strand"><code class="title">&gt;{{.Title}}</code><code>{{.Letters}}</code></p>
+  {{end}}
+</section>
+{{end}}
+</div>
 
 {{/* Everything inside #live is replaced every three seconds by the script
      at the bottom of the page. */}}
@@ -53,10 +75,18 @@
   </dl>
   {{if .LastError}}<p class="problem">The last attempt failed: {{.LastError}}</p>{{end}}
   {{if .Busy}}
+  {{if .IsWrite}}
+  <p class="empty">Printing strand {{.Printed}} of {{.StrandCount}}</p>
+  <progress max="{{.StrandCount}}" value="{{.Printed}}" aria-label="Strands printed"></progress>
+  {{else}}
   <p class="empty">In progress…</p>
+  {{end}}
   {{else}}
   <div class="actions">
-    <form method="post" action="/jobs/{{.ID}}/approve">
+    <form method="post" action="/jobs/{{.ID}}/preview" data-async>
+      <button type="submit">Preview</button>
+    </form>
+    <form method="post" action="/jobs/{{.ID}}/approve"{{if .IsWrite}} data-async{{end}}>
       {{if .IsRead}}
       <label>Read errors (%)
         <input type="number" name="error_rate" value="1" min="0" max="{{.MaxPercent}}" step="0.1" required>
@@ -65,13 +95,14 @@
         <input type="number" name="seed" value="{{.Seed}}" min="0" max="4294967295" step="1" required>
       </label>
       {{end}}
-      <button class="approve" type="submit">Approve</button>
+      <button class="approve" type="submit">{{if .IsWrite}}Print{{else}}Approve{{end}}</button>
     </form>
     <form method="post" action="/jobs/{{.ID}}/reject">
       <input type="text" name="reason" required maxlength="500" placeholder="Reason for rejecting" aria-label="Reason for rejecting">
       <button type="submit">Reject</button>
     </form>
   </div>
+  {{if .IsWrite}}<p class="hint">Print writes the sequence to the vault, strand by strand (a simulated synthesis). Preview shows the first strands and stores nothing.</p>{{end}}
   {{if .IsDiscard}}<p class="hint">This package failed after its sequence was written, and will never be vaulted. Approve deletes its sequence from the vault; this cannot be undone. Reject keeps it, with your reason.</p>{{end}}
   {{if .IsRead}}<p class="hint">The sequence in the vault is not changed: a copy is read with this share of wrong letters. The same seed gives the same read.</p>{{end}}
   {{end}}
@@ -83,9 +114,9 @@
 <h2>In the vault ({{len .Vault}})</h2>
 {{if .Vault}}
 <table>
-  <tr><th>Package</th><th>Size</th><th>Stored</th></tr>
+  <tr><th>Package</th><th>Size</th><th>Stored</th><th></th></tr>
   {{range .Vault}}
-  <tr><td><code>{{.PackageID}}</code></td><td>{{.Size}} bytes</td><td>{{.StoredAt}}</td></tr>
+  <tr><td><code>{{.PackageID}}</code></td><td>{{.Size}} bytes</td><td>{{.StoredAt}}</td><td><a href="/vault/{{.PackageID}}">Preview</a></td></tr>
   {{end}}
 </table>
 {{else}}
@@ -132,7 +163,52 @@
       });
   }
 
-  setInterval(refresh, Number(live.dataset.refresh));
+  // While a print is running, look again quickly so the bar moves; the
+  // rest of the time, every three seconds.
+  (function tick() {
+    refresh();
+    setTimeout(tick, live.querySelector("progress") ? 400 : Number(live.dataset.refresh));
+  })();
+
+  // The Print and Preview forms (marked data-async) are sent from here and
+  // the page stays where it is. A plain form submit would leave the browser
+  // waiting on a blank navigation for as long as the print lasts; this way
+  // the refresh above keeps running and shows the progress. The request is
+  // the same POST the form would make, and without this script the forms
+  // still work as plain forms.
+  //
+  // Listening on the document, not on each form: the forms inside #live are
+  // replaced at every refresh, and a listener on one of them would be lost.
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form.hasAttribute || !form.hasAttribute("data-async")) return;
+    event.preventDefault();
+    var button = form.querySelector("button");
+    if (button) button.disabled = true;
+
+    var sent = fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), cache: "no-store" });
+    // The job turns busy within a moment: show it without waiting 3 seconds.
+    setTimeout(refresh, 150);
+    sent
+      .then(function (response) { return response.text(); })
+      .then(function (html) {
+        var answer = new DOMParser().parseFromString(html, "text/html");
+        // A preview comes back in the answer; so does a problem line.
+        var preview = answer.getElementById("preview");
+        if (preview && preview.innerHTML.trim()) document.getElementById("preview").innerHTML = preview.innerHTML;
+        var problem = answer.querySelector("body > .problem");
+        var shown = document.querySelector("body > .problem");
+        if (shown) shown.remove();
+        if (problem) document.getElementById("preview").before(document.importNode(problem, true));
+      })
+      .catch(function () {
+        note.textContent = "Could not send: the lab did not answer.";
+      })
+      .then(function () {
+        if (button) button.disabled = false;
+        refresh();
+      });
+  });
 })();
 </script>
 </body>

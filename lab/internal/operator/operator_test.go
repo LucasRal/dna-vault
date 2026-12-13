@@ -3,9 +3,11 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,27 @@ type fakeDesk struct {
 	readOptions station.ReadOptions // what the last Approve was given
 	rejected    map[string]string
 	approveErr  error
+
+	preview         station.Preview // what a preview answers
+	previewErr      error
+	previewedJobs   []string
+	previewedStored []string
+}
+
+func (f *fakeDesk) PreviewJob(_ context.Context, id string) (station.Preview, error) {
+	if f.previewErr != nil {
+		return station.Preview{}, f.previewErr
+	}
+	f.previewedJobs = append(f.previewedJobs, id)
+	return f.preview, nil
+}
+
+func (f *fakeDesk) PreviewStored(id string) (station.Preview, error) {
+	if f.previewErr != nil {
+		return station.Preview{}, f.previewErr
+	}
+	f.previewedStored = append(f.previewedStored, id)
+	return f.preview, nil
 }
 
 func (f *fakeDesk) Waiting() []station.Waiting { return f.waiting }
@@ -400,5 +423,184 @@ func TestApprovingADiscardNeedsNoReadSettings(t *testing.T) {
 
 	if rec.Code != http.StatusSeeOther || len(desk.approved) != 1 {
 		t.Errorf("status %d, approved %v; want 303 and the job approved", rec.Code, desk.approved)
+	}
+}
+
+func TestAWriteJobOffersPreviewAndPrint(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		`action="/jobs/` + jobID + `/preview"`,
+		`>Preview</button>`,
+		// Print is the approval of a write: same route, another word.
+		`action="/jobs/` + jobID + `/approve"`,
+		`>Print</button>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if strings.Contains(page, `>Approve</button>`) {
+		t.Errorf("a write job still shows an Approve button")
+	}
+}
+
+func TestOtherJobsKeepTheApproveButton(t *testing.T) {
+	for _, kind := range []string{"read", "discard"} {
+		h, desk := newPage()
+		desk.waiting[0].Job.Kind = kind
+
+		page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+		if !strings.Contains(page, `>Approve</button>`) || strings.Contains(page, `>Print</button>`) {
+			t.Errorf("a %s job should show Approve and no Print", kind)
+		}
+		if !strings.Contains(page, `action="/jobs/`+jobID+`/preview"`) {
+			t.Errorf("a %s job has no Preview button", kind)
+		}
+	}
+}
+
+func TestPreviewOfAJobShowsItsFirstStrands(t *testing.T) {
+	h, desk := newPage()
+	desk.preview = station.Preview{
+		PackageID: packageID, Total: 4454,
+		Strands: []station.Strand{{Title: "strand_000001", Letters: "ACGTACGT"}, {Title: "<b>odd</b>", Letters: "TTGA"}},
+	}
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/preview", password, url.Values{})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	page := rec.Body.String()
+	for _, want := range []string{
+		`id="preview"`, "strand_000001", "ACGTACGT",
+		"First 2 of 4454 strands",
+		"Not written yet",
+		// Text that came from outside is shown as text.
+		"&lt;b&gt;odd&lt;/b&gt;",
+		// The job is still there to be decided.
+		`action="/jobs/` + jobID + `/approve"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if len(desk.previewedJobs) != 1 || desk.previewedJobs[0] != jobID {
+		t.Errorf("previewed jobs = %v, want the one job", desk.previewedJobs)
+	}
+	if len(desk.approved) != 0 {
+		t.Errorf("a preview approved the job")
+	}
+}
+
+func TestPreviewOfAStoredSequenceComesFromTheVault(t *testing.T) {
+	h, desk := newPage()
+	desk.preview = station.Preview{
+		PackageID: packageID, FromVault: true, Total: 12,
+		Strands: []station.Strand{{Title: "strand_000001", Letters: "ACGTACGT"}},
+	}
+
+	rec := request(h, http.MethodGet, "/vault/"+packageID, password, nil)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	page := rec.Body.String()
+	for _, want := range []string{"In the vault", "First 1 of 12 strands", "ACGTACGT"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if len(desk.previewedStored) != 1 || desk.previewedStored[0] != packageID {
+		t.Errorf("previewed sequences = %v, want the one package", desk.previewedStored)
+	}
+}
+
+func TestTheVaultTableLinksToEachPreview(t *testing.T) {
+	desk := &fakeDesk{rejected: map[string]string{}}
+	h := New(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 1234, StoredAt: time.Now()}}}, password)
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if !strings.Contains(page, `href="/vault/`+packageID+`"`) {
+		t.Errorf("the vault table has no link to the preview")
+	}
+}
+
+func TestAPreviewThatCannotBeShownSaysWhy(t *testing.T) {
+	h, desk := newPage()
+
+	desk.previewErr = station.ErrNotWaiting
+	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/preview", password, url.Values{}); rec.Code != http.StatusNotFound {
+		t.Errorf("preview of a job that is gone: status %d, want 404", rec.Code)
+	}
+	desk.previewErr = fmt.Errorf("read sequence: %w", os.ErrNotExist)
+	rec := request(h, http.MethodGet, "/vault/"+packageID, password, nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not in the vault") {
+		t.Errorf("preview of a missing sequence: status %d, want 404 and a clear message", rec.Code)
+	}
+	desk.previewErr = errors.New("the platform is not answering")
+	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/preview", password, url.Values{}); rec.Code != http.StatusBadGateway {
+		t.Errorf("preview that failed: status %d, want 502", rec.Code)
+	}
+}
+
+func TestAPreviewNeedsThePasswordAndAClick(t *testing.T) {
+	h, desk := newPage()
+
+	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/preview", "", url.Values{}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("preview without the password: status %d, want 401", rec.Code)
+	}
+	if rec := request(h, http.MethodGet, "/vault/"+packageID, "", nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("vault preview without the password: status %d, want 401", rec.Code)
+	}
+	// The preview of a write job asks the platform for the design. A GET
+	// (a link, a prefetch) must never set that off.
+	if rec := request(h, http.MethodGet, "/jobs/"+jobID+"/preview", password, nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET of a job preview: status %d, want 405", rec.Code)
+	}
+	if len(desk.previewedJobs)+len(desk.previewedStored) != 0 {
+		t.Errorf("a refused request reached the station")
+	}
+}
+
+func TestAPrintInProgressShowsHowFarItIs(t *testing.T) {
+	h, desk := newPage()
+	desk.waiting[0].Busy = true
+	desk.waiting[0].Printed = 1200
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		"Printing strand 1200 of 4454",
+		`<progress max="4454" value="1200"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	// No second decision while the first is carried out.
+	if strings.Contains(page, `/approve"`) || strings.Contains(page, `/reject"`) {
+		t.Errorf("a job being printed still shows its buttons")
+	}
+}
+
+func TestThePageFollowsAPrintWithoutLeaving(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	// The Print and Preview forms are sent by the page's script, so the
+	// page stays and can show the progress. Without the script they are
+	// plain forms and still work.
+	if strings.Count(page, "data-async") < 2 {
+		t.Errorf("the Print and Preview forms are not marked for the script")
+	}
+	if !strings.Contains(page, `addEventListener("submit"`) {
+		t.Errorf("the script does not take over those forms")
 	}
 }
