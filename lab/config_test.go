@@ -46,6 +46,28 @@ func TestLoadConfigNamesEveryMissingSetting(t *testing.T) {
 	}
 }
 
+func TestThePrintSimulationIsOffUnlessADurationIsSet(t *testing.T) {
+	cfg, err := loadConfig(env(fullEnv()))
+	if err != nil || cfg.PrintDuration != 0 {
+		t.Errorf("PrintDuration = %v, %v; want 0 by default (a write is immediate)", cfg.PrintDuration, err)
+	}
+
+	values := fullEnv()
+	values["LAB_PRINT_DURATION"] = "6s"
+	cfg, err = loadConfig(env(values))
+	if err != nil || cfg.PrintDuration != 6*time.Second {
+		t.Errorf("PrintDuration = %v, %v; want 6s", cfg.PrintDuration, err)
+	}
+
+	// Longer than a minute would run into the time limit of a decision.
+	for _, bad := range []string{"-1s", "2m", "slow"} {
+		values["LAB_PRINT_DURATION"] = bad
+		if _, err := loadConfig(env(values)); err == nil || !strings.Contains(err.Error(), "LAB_PRINT_DURATION") {
+			t.Errorf("LAB_PRINT_DURATION=%q: err = %v, want an error naming it", bad, err)
+		}
+	}
+}
+
 func TestLoadConfigRefusesBadValues(t *testing.T) {
 	for name, value := range map[string]string{
 		"LAB_POLL_INTERVAL": "soon",

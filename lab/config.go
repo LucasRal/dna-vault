@@ -17,6 +17,7 @@ type config struct {
 	CodecPath        string        // the codec program; "codec" finds it on the PATH
 	ListenAddr       string        // where the operator page listens
 	PollInterval     time.Duration // how often the lab asks the platform for work
+	PrintDuration    time.Duration // how long a simulated print lasts; 0: none
 }
 
 // loadConfig builds a config from a function that returns the value of a
@@ -59,6 +60,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, fmt.Errorf("LAB_POLL_INTERVAL must be a duration above 0 such as 3s, got %q", getenv("LAB_POLL_INTERVAL"))
 	}
 	cfg.PollInterval = interval
+
+	// How long a write is made to last, to simulate a synthesis machine.
+	// Zero (the default) means no simulation. A minute at most: a decision
+	// has a time limit, and the print must end well inside it.
+	printing, err := time.ParseDuration(valueOr(getenv("LAB_PRINT_DURATION"), "0s"))
+	if err != nil || printing < 0 || printing > time.Minute {
+		return config{}, fmt.Errorf("LAB_PRINT_DURATION must be a duration from 0s to 1m such as 6s, got %q", getenv("LAB_PRINT_DURATION"))
+	}
+	cfg.PrintDuration = printing
 
 	return cfg, nil
 }

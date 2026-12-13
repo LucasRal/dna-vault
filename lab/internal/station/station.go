@@ -72,6 +72,7 @@ type Waiting struct {
 	Busy      bool   // a decision is being carried out right now
 	LastError string // why the last attempt failed, if it did
 	Seed      uint32 // read jobs: a random seed, suggested to the operator
+	Printed   int    // write jobs being carried out: strands printed so far
 }
 
 // Station holds the waiting list.
@@ -100,6 +101,12 @@ type Station struct {
 	codec    Codec
 	stateDir string // one small file per waiting job, to survive a restart
 
+	// PrintDuration slows a write down to this long, to simulate a
+	// synthesis machine (see print.go). Zero: a write is immediate. Set it
+	// before the station is used.
+	PrintDuration time.Duration
+	pause         func(ctx context.Context, d time.Duration) error // tests replace it
+
 	mu      sync.Mutex
 	waiting map[string]*Waiting // by job id; protected by mu
 }
@@ -114,7 +121,7 @@ func New(p Platform, v Vault, c Codec, stateDir string) (*Station, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("open state folder: %w", err)
 	}
-	s := &Station{platform: p, vault: v, codec: c, stateDir: stateDir, waiting: map[string]*Waiting{}}
+	s := &Station{platform: p, vault: v, codec: c, stateDir: stateDir, waiting: map[string]*Waiting{}, pause: sleep}
 
 	files, err := filepath.Glob(filepath.Join(stateDir, "*.json"))
 	if err != nil {
@@ -325,8 +332,13 @@ func (s *Station) write(ctx context.Context, job platform.Job) error {
 	}
 	defer design.Close()
 
-	// The design is streamed straight from the network into the vault.
-	size, err := s.vault.Save(job.PackageID, design)
+	// The design is streamed straight from the network into the vault,
+	// through the printer: it counts the strands for the page and, when a
+	// print duration is set, slows the copy down to it.
+	printing := newPrinter(design, job.StrandCount, s.PrintDuration,
+		func(d time.Duration) error { return s.pause(ctx, d) },
+		func(printed int) { s.setPrinted(job.ID, printed) })
+	size, err := s.vault.Save(job.PackageID, printing)
 	if err != nil {
 		return fmt.Errorf("store in the vault: %w", err)
 	}
@@ -404,6 +416,7 @@ func (s *Station) finish(jobID string, err error) {
 	if err != nil {
 		if w, found := s.waiting[jobID]; found {
 			w.Busy = false
+			w.Printed = 0
 			w.LastError = err.Error()
 		}
 		return

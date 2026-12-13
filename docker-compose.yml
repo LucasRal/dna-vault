@@ -115,6 +115,9 @@ services:
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-dev-operator-password}
       VAULT_DIR: /vault
       LAB_POLL_INTERVAL: ${LAB_POLL_INTERVAL:-3s}
+      # A write is slowed down to this long, to simulate a synthesis machine
+      # and show its progress on the operator page. 0s switches it off.
+      LAB_PRINT_DURATION: ${LAB_PRINT_DURATION:-6s}
     ports:
       - "127.0.0.1:${LAB_PORT:-8090}:8090"
     volumes:

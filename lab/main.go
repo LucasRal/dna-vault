@@ -55,6 +55,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	st.PrintDuration = cfg.PrintDuration
 
 	// Two things now run side by side and share the station:
 	//   1. the poller, in a goroutine of its own, adding jobs;

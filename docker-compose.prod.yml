@@ -192,6 +192,7 @@ services:
       OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:?set OPERATOR_PASSWORD}
       VAULT_DIR: /vault
       LAB_POLL_INTERVAL: ${LAB_POLL_INTERVAL:-3s}
+      LAB_PRINT_DURATION: ${LAB_PRINT_DURATION:-6s}
     volumes:
       # The vault: the only copy of every sequence once a package is
       # vaulted. `docker compose down --volumes` would delete it.
