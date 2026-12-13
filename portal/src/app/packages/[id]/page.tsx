@@ -12,7 +12,7 @@ export default function PackagePage() {
   return (
     <div className="flex flex-1 flex-col">
       <SiteHeader />
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-8">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-5">
         <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
           <PackageDetail />
         </Suspense>

@@ -87,7 +87,7 @@ export function PackageDetail() {
         <Back />
         <Alert variant="destructive">
           <TriangleAlert aria-hidden />
-          <AlertTitle>This package cannot be shown</AlertTitle>
+          <AlertTitle>This file cannot be shown</AlertTitle>
           <AlertDescription>{pkg.error.message}</AlertDescription>
         </Alert>
       </div>
@@ -101,7 +101,19 @@ export function PackageDetail() {
   const canAsk = data.status === "vaulted" || data.status === "restored";
 
   return (
-    <div className="space-y-6">
+    // THE LAYOUT: what needs the customer, and what is there to consult
+    //
+    //   top    the file's name, its status, the steps
+    //   left   the STATE CARD: where things stand and the one thing to do
+    //          (wait, read a result, choose the key file, see a failure)
+    //   right  what one looks things up in: the record of every step, the
+    //          DNA, what the platform knows
+    //
+    // The state card is never inside a scrolling panel, and in a 1280x720
+    // window it is on screen without scrolling the page. The panels on the
+    // right have limited heights and scroll inside themselves. In a small
+    // window (the `roomy:` rule in globals.css) it is all one column.
+    <div className="space-y-4">
       <Back />
 
       <div className="flex flex-wrap items-center gap-3">
@@ -119,23 +131,23 @@ export function PackageDetail() {
       {data.status === "failed" && (
         <Alert variant="destructive">
           <TriangleAlert aria-hidden />
-          <AlertTitle>This package failed and is not in the vault</AlertTitle>
+          <AlertTitle>This file could not be stored. It is not in the vault.</AlertTitle>
           <AlertDescription>
             {data.failure_reason}
-            {data.purged_at ? " Its files have been deleted from the platform." : " Its files are deleted after a retention period."}
+            {data.purged_at ? " The platform has deleted its copies." : " The platform deletes its copies after a waiting period."}
           </AlertDescription>
         </Alert>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <div className="space-y-6">
+      <div className="grid items-start gap-5 roomy:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="space-y-4" data-testid="state-card">
           {data.status === "awaiting_write" && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg">Waiting for lab approval</CardTitle>
+                <CardTitle className="text-lg">Waiting for the lab to approve writing</CardTitle>
                 <CardDescription>
-                  The design is ready. Nothing is written to the vault until the lab operator approves it on the
-                  lab&apos;s own page.
+                  The DNA sequence is ready. Nothing is written until the lab operator approves. Nothing for you
+                  to do. This page updates by itself.
                 </CardDescription>
               </CardHeader>
             </Card>
@@ -156,33 +168,49 @@ export function PackageDetail() {
             )}
           </RecoveryCard>
 
-          {canAsk && (
+          {/* The first request is the main action of the screen: an open
+              card with the main button. */}
+          {canAsk && view.state === "none" && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg">{view.state === "none" ? "Get the file back" : "Ask again"}</CardTitle>
-                <CardDescription>
-                  The lab reads the DNA after its operator approves. Reading adds errors; the codec repairs them, or
-                  reports that it cannot.
-                </CardDescription>
+                <CardTitle className="text-lg">Get the file back</CardTitle>
+                <CardDescription>{ABOUT_READING}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <Button onClick={() => recovery.mutate()} disabled={recovery.isPending}>
-                  <RotateCcw aria-hidden /> Request recovery
+                  <RotateCcw aria-hidden /> Ask for the file back
                 </Button>
-                {view.state === "restored" && view.canDownload && (
-                  <p className="text-sm text-muted-foreground">
-                    Asking again ends the download that is waiting: the restored copy is deleted.
-                  </p>
-                )}
                 {recovery.isError && <p className="text-sm text-destructive">{recovery.error.message}</p>}
               </CardContent>
             </Card>
           )}
 
+          {/* Asking AGAIN sits beside a result: folded to one line, and a
+              quieter button, so the result keeps the attention. */}
+          {canAsk && view.state !== "none" && (
+            <details className="rounded-xl border bg-card px-4 py-3">
+              <summary className="cursor-pointer text-lg font-medium">Need it again?</summary>
+              <div className="mt-2 space-y-3">
+                <p className="text-sm text-muted-foreground">{ABOUT_READING}</p>
+                {view.state === "restored" && view.canDownload && (
+                  <p className="text-sm text-muted-foreground">This cancels the download that is waiting.</p>
+                )}
+                <Button variant="outline" onClick={() => recovery.mutate()} disabled={recovery.isPending}>
+                  <RotateCcw aria-hidden /> Read the DNA again
+                </Button>
+                {recovery.isError && <p className="text-sm text-destructive">{recovery.error.message}</p>}
+              </div>
+            </details>
+          )}
+        </div>
+
+        <div className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg">What happened</CardTitle>
-              <CardDescription>From the platform&apos;s audit trail. It is kept after the files are deleted.</CardDescription>
+              <CardTitle className="text-lg">
+                <h2>What happened{events.data ? ` (${events.data.length})` : ""}</h2>
+              </CardTitle>
+              <CardDescription>The platform&apos;s record of every step. It is kept even after the files are deleted.</CardDescription>
             </CardHeader>
             <CardContent>
               {events.isError ? (
@@ -192,16 +220,14 @@ export function PackageDetail() {
               )}
             </CardContent>
           </Card>
-        </div>
 
-        <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg">DNA design</CardTitle>
+              <CardTitle className="text-lg">DNA sequence</CardTitle>
               <CardDescription>
                 {data.strand_count !== null
-                  ? `${data.strand_count.toLocaleString("en-US")} strands of A, C, G and T.`
-                  : "Not encoded yet."}
+                  ? `${data.strand_count.toLocaleString("en-US")} strands: short pieces of DNA, written with the letters A, C, G and T.`
+                  : "Not converted yet."}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -209,14 +235,14 @@ export function PackageDetail() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">What the platform knows</CardTitle>
-              <CardDescription>Never the content, and never the key.</CardDescription>
-            </CardHeader>
-            <CardContent>
+          <details className="rounded-xl border bg-card px-4 py-3">
+            <summary className="cursor-pointer text-lg font-medium">What the platform knows</summary>
+            <div className="mt-2 space-y-3">
+              <p className="text-sm text-muted-foreground">Never the content, and never the key.</p>
               <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
-                <dt className="text-muted-foreground">Package</dt>
+                <dt className="text-muted-foreground">File name</dt>
+                <dd className="min-w-0 break-words">{data.file_name}</dd>
+                <dt className="text-muted-foreground">Reference</dt>
                 <dd>
                   <code className="break-all text-xs" data-testid="package-id">
                     {data.id}
@@ -224,25 +250,28 @@ export function PackageDetail() {
                 </dd>
                 <dt className="text-muted-foreground">Encrypted size</dt>
                 <dd>{formatBytes(data.size_bytes)}</dd>
-                <dt className="text-muted-foreground">SHA-256</dt>
+                <dt className="text-muted-foreground">Fingerprint</dt>
                 <dd>
                   <code className="break-all text-xs">{data.sha256}</code>
                 </dd>
                 <dt className="text-muted-foreground">Uploaded</dt>
                 <dd>{new Date(data.created_at).toLocaleString("en-GB")}</dd>
               </dl>
-            </CardContent>
-          </Card>
+            </div>
+          </details>
         </div>
       </div>
     </div>
   );
 }
 
+const ABOUT_READING =
+  "The lab reads the DNA once its operator approves. Reading DNA always makes a few errors. They are corrected automatically; if they cannot be, nothing is delivered and you can ask again.";
+
 function Back() {
   return (
     <Link href="/" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-      <ArrowLeft aria-hidden className="size-4" /> All packages
+      <ArrowLeft aria-hidden className="size-4" /> All files
     </Link>
   );
 }

@@ -16,7 +16,16 @@ import type { Package } from "@/lib/packages";
 //   6 Recover         restored, then vaulted again      customer, operator, worker, browser
 //
 // Steps 3 and 6 are where the presenter switches to the operator's page.
-const STEPS = ["Encrypt and upload", "Encode as DNA", "Lab approval", "Write and verify", "Purge", "Recover"] as const;
+// Each step names who acts. "Who has to do something now?" is the question a
+// first-time viewer asks most, and the answer changes at steps 3 and 6.
+const STEPS = [
+  { label: "Encrypt and upload", by: "You" },
+  { label: "Convert to DNA", by: "Platform" },
+  { label: "Lab approval", by: "Lab" },
+  { label: "Write to DNA and check", by: "Lab" },
+  { label: "Delete platform copies", by: "Platform" },
+  { label: "Get it back", by: "You" },
+] as const;
 
 /** How many steps are done, and which one is being waited on. */
 function progress(pkg: Package): { done: number; active: number | null } {
@@ -45,15 +54,18 @@ export function DemoSteps({ pkg }: { pkg: Package }) {
   if (pkg.status === "failed") return null;
   const { done, active } = progress(pkg);
   return (
-    <ol className="grid grid-cols-3 gap-2 sm:grid-cols-6" aria-label="Steps of the demo">
-      {STEPS.map((label, index) => {
+    <ol className="grid grid-cols-2 gap-2 roomy:grid-cols-6" aria-label="Steps of the demo">
+      {STEPS.map(({ label, by }, index) => {
         const state = index < done ? "done" : index === active ? "active" : "todo";
         return (
           <li
-            key={label}
+            // The state is part of the key: a step that changes state is
+            // drawn anew, and the "changed" animation plays once.
+            key={label + state}
             aria-current={state === "active" ? "step" : undefined}
             className={
-              "rounded-lg border px-3 py-2 text-sm " +
+              (state === "todo" ? "" : "changed ") +
+              "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm leading-snug " +
               (state === "done"
                 ? "border-primary/30 bg-primary/10 font-medium"
                 : state === "active"
@@ -61,11 +73,16 @@ export function DemoSteps({ pkg }: { pkg: Package }) {
                   : "bg-card text-muted-foreground")
             }
           >
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            {/* The number (or the tick) and the label side by side: one
+                line per step where the label fits, to save height. */}
+            <span className="flex h-5 shrink-0 items-center gap-1 text-xs text-muted-foreground">
               {state === "done" ? <Check aria-hidden className="size-3.5 text-primary" /> : <span>{index + 1}</span>}
               {state === "active" && <span className="size-1.5 animate-pulse rounded-full bg-primary" />}
             </span>
-            {label}
+            <span className="min-w-0">
+              {label}
+              <span className="text-xs font-normal text-muted-foreground"> · {by}</span>
+            </span>
           </li>
         );
       })}
