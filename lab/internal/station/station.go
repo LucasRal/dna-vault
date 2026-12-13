@@ -107,8 +107,9 @@ type Station struct {
 	PrintDuration time.Duration
 	pause         func(ctx context.Context, d time.Duration) error // tests replace it
 
-	mu      sync.Mutex
-	waiting map[string]*Waiting // by job id; protected by mu
+	mu        sync.Mutex
+	waiting   map[string]*Waiting // by job id; protected by mu
+	decisions []Decision          // the last few, newest first; protected by mu
 }
 
 // New builds a station and reloads the jobs that were waiting when the lab
@@ -235,6 +236,12 @@ func (s *Station) Approve(ctx context.Context, jobID string, read ReadOptions) e
 		err = fmt.Errorf("this lab cannot do %q jobs", job.Kind)
 	}
 	s.finish(jobID, err)
+	if err == nil {
+		s.record(Decision{
+			At: time.Now(), Kind: job.Kind, Outcome: "done",
+			PackageID: job.PackageID, StrandCount: job.StrandCount, ErrorRate: read.ErrorRate,
+		})
+	}
 	return err
 }
 
@@ -382,6 +389,12 @@ func (s *Station) Reject(ctx context.Context, jobID, reason string) error {
 		err = fmt.Errorf("report to the platform: %w", err)
 	}
 	s.finish(jobID, err)
+	if err == nil {
+		s.record(Decision{
+			At: time.Now(), Kind: job.Kind, Outcome: "rejected",
+			PackageID: job.PackageID, StrandCount: job.StrandCount, Reason: reason,
+		})
+	}
 	return err
 }
 
