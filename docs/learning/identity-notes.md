@@ -216,3 +216,173 @@ belongs to the first one's data.
 - `http://localhost:8081/oauth/v2/keys`: the public keys (JWKS).
 - In the console, the default organization and its one human user: the
   first administrator created by the setup step.
+
+# Lesson 7.2: signing in from the portal
+
+The portal can now send users to the provider to sign in. It is off by
+default (`AUTH_MODE=token`: everything as before). With `AUTH_MODE=oidc`:
+
+- a browser with no session is sent to `/auth/login`;
+- the portal's routes send the platform's API the **user's own access
+  token**, in place of the shared `CUSTOMER_TOKEN`.
+
+The API does not check that token yet (that is the next lesson): today it
+answers 401 to it, so after signing in the list of files shows an error.
+The sign-in itself, the session, the header and the debug page all work.
+
+## The flow, in five steps
+
+This is the **authorization code flow with PKCE**. The code is in
+`portal/src/lib/server/auth/handlers.ts`, with the same numbers.
+
+```
+ browser                      portal (server)                 provider
+    │ 1. GET /auth/login            │                              │
+    │──────────────────────────────▶│ makes state, nonce, verifier │
+    │ ◀── 303 to the provider, with state, nonce, hash(verifier) ──│
+    │ 2. the user signs in ───────────────────────────────────────▶│
+    │ ◀── 303 back to /auth/callback?code=...&state=... ───────────│
+    │ 3. GET /auth/callback         │                              │
+    │──────────────────────────────▶│ state = the one I sent?      │
+    │                               │ 4. code + verifier ─────────▶│
+    │                               │ ◀── ID, access, refresh ─────│
+    │ ◀── 5. 303 to the page, with the encrypted session cookie    │
+```
+
+1. **Login.** The portal makes three random values and sends the browser to
+   the provider.
+2. **Sign-in.** The user types their password at the provider. The portal
+   takes no part: it never sees a password.
+3. **Callback.** The browser comes back with a one-time **code**. The
+   portal first checks the **state**.
+4. **Exchange.** The portal's server gives the provider the code and the
+   verifier, and receives the tokens. This call does not pass through the
+   browser.
+5. **Session.** The tokens are put in an encrypted cookie.
+
+### Why a code, and not the tokens directly
+
+What comes back in step 3 is in the address bar: it lands in the browser's
+history and can be seen by extensions. A code is harmless there: it works
+once, for a minute or so, and only together with the verifier. The tokens
+travel in step 4, from server to server.
+
+### The three random values
+
+| Value | Where it goes | What it stops |
+| --- | --- | --- |
+| `state` | To the provider and back, in the URL. A copy stays in a cookie. | Someone making your browser finish **their** sign-in (you would then work in their account). The callback must answer the question this browser asked. |
+| `nonce` | To the provider, which writes it inside the ID token. | An ID token from another sign-in being replayed here. |
+| PKCE verifier | Stays with the portal; only its SHA-256 hash (the challenge) is sent in step 1. Shown in step 4. | Someone who intercepts the code using it: they do not have the verifier, and a hash cannot be turned back. |
+
+Between steps 1 and 3 they wait in a cookie (`dv_login`), encrypted, for
+ten minutes at most.
+
+## The scopes
+
+| Scope | What it asks for |
+| --- | --- |
+| `openid` | "This is a sign-in." Without it there is no ID token. |
+| `profile`, `email` | The user's name and email, as claims. |
+| `offline_access` | A refresh token. |
+| `urn:zitadel:iam:org:project:id:<project id>:aud` | This provider's own scope: put the project in the access token's audience (`aud`), so that the token is **meant for our API**. The API will refuse a token meant for anything else. |
+
+## The session cookie
+
+There is no session table. The session is the cookie `dv_session`:
+
+| Property | Why |
+| --- | --- |
+| Encrypted (AES-256-GCM, key from `SESSION_SECRET`) | It holds the tokens and sits on the user's disk. GCM also seals it: one changed bit and it does not open. |
+| `HttpOnly` | JavaScript cannot read it. A script injected into a page cannot steal the session. |
+| `SameSite=Lax` | Sent on a normal navigation to the portal, not on a request another site makes in the background. |
+| `Secure` when `PORTAL_URL` is https | Never sent over plain http. |
+| Cut into pieces (`dv_session.0`, `.1`, ...) | A browser refuses a cookie over about 4 KB, and three tokens can be longer. |
+
+The page never holds a token. To show the name, the header asks
+`/auth/me`, which answers with the name and nothing else. Tests check that
+no response puts a token in a body, a redirect or a readable cookie.
+
+## Refreshing
+
+An access token is short-lived on purpose. Thirty seconds before it
+expires, the portal exchanges the refresh token for a new one (server to
+server) and writes the new session cookie on the same response.
+
+One detail matters: a page asks several things at once, and all arrive with
+the same expired session. A refresh token may be accepted only once, so the
+first request starts the refresh and the others wait for the same answer
+(`access.ts`). If the refresh is refused, the routes answer 401 with the
+code `signed_out`, and the page goes to `/auth/login`.
+
+## Signing out
+
+Removing our cookie is not enough: the provider still remembers the
+browser, and the next `/auth/login` would sign in again without asking. So
+`POST /auth/logout` removes the cookie **and** sends the browser to the
+provider's sign-out address (`end_session_endpoint`), with the ID token as
+a hint of whose session to end. The provider then sends the browser back.
+It is a POST so that a link on another site cannot sign someone out.
+
+## Two addresses for one provider
+
+The browser reaches the provider at `http://localhost:8081`. The portal's
+server runs in a container, where `localhost` is the container itself. So:
+
+- addresses given to the **browser** (sign-in, sign-out) are the public
+  ones, from the discovery document;
+- calls made **by the portal's server** (discovery, the exchange, the
+  refresh, the keys) go to `OIDC_INTERNAL_URL` (`http://zitadel-proxy`),
+  with a header `x-zitadel-instance-host: localhost:8081` that tells the
+  provider which public site is meant.
+
+In Compose the portal and the provider's proxy share a network
+(`identity-door`) that holds nothing else: the portal can reach the door,
+not the provider's database.
+
+## Something Next.js does that bit me
+
+A GET route can be run **once, while the image is built**, and its answer
+served forever. The image is built with no `AUTH_MODE`, so `/auth/login`
+answered "404, token mode" even in a container started with
+`AUTH_MODE=oidc`. The fix is one line, `await connection()`, which means
+"wait for a real request". `make e2e` now checks the built image.
+
+## Switching it on
+
+In the provider's console (`make auth-up`), in the portal's application:
+
+| Setting | Value |
+| --- | --- |
+| Type | Web, with PKCE (no secret), or Code with a secret |
+| Redirect URI | `<PORTAL_URL>/auth/callback`, for example `http://localhost:3300/auth/callback` |
+| Post-logout URI | `<PORTAL_URL>/`, for example `http://localhost:3300/` |
+| Development mode | On (it allows `http://`) |
+| Refresh token | Enabled |
+| Access token type | JWT, if you want to read its claims on the debug page |
+
+Then in `.env`:
+
+```
+AUTH_MODE=oidc
+OIDC_CLIENT_ID=<the application's Client ID>
+ZITADEL_PROJECT_ID=<the project's id>
+PORTAL_URL=http://localhost:3300
+AUTH_DEBUG=true
+```
+
+and `docker compose up -d --build portal`. `PORTAL_URL` must be the address
+you type in the browser, port included.
+
+## The debug page
+
+`/auth/debug` exists only with `AUTH_DEBUG=true`. It shows the header and
+the payload of the ID token and of the access token, decoded. It never
+shows a token: the signature is left out, and the refresh token is not
+shown at all. If the access token is not a JWT, it says so: the provider
+issues opaque access tokens unless the application asks for JWT.
+
+Things to look for: `iss` (the issuer), `aud` (the client for the ID
+token, the project for the access token), `sub` (the user), `exp`, and the
+`nonce` in the ID token.
+

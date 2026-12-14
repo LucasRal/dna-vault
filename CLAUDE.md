@@ -19,6 +19,11 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
   portal's own route handlers, which add the customer token on the server;
   the token is never in the page and the key is never in a request
   (`portal/src/lib/upload.test.ts` checks the second).
+- `AUTH_MODE` (portal) is `token` by default: nobody signs in. With `oidc`,
+  users sign in at the identity provider (`portal/src/lib/server/auth/`,
+  routes under `/auth/`), their tokens stay in an encrypted `HttpOnly`
+  cookie, and the route handlers send the user's access token instead of
+  the customer token. The API does not check that token yet.
 - The codec is a command-line program (pure computation, no network). A Go
   worker (`api/cmd/worker`, same module as the API) claims jobs from
   PostgreSQL and runs it.
