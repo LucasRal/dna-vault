@@ -1,5 +1,6 @@
-// Package operator is the lab's one web page: the list of jobs waiting for a
-// decision, with an Approve and a Reject button for each. It is for a person
+// Package operator is the lab's one web page: the requests waiting for a
+// decision, each with its action and a way to reject it, then what was
+// decided lately and what the vault holds. It is for a person
 // inside the lab. The platform never calls it, and has no address for it.
 package operator
 
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -29,6 +31,7 @@ type Desk interface {
 	Waiting() []station.Waiting
 	Approve(ctx context.Context, jobID string, read station.ReadOptions) error
 	Reject(ctx context.Context, jobID, reason string) error
+	Decisions() []station.Decision
 	PreviewJob(ctx context.Context, jobID string) (station.Preview, error)
 	PreviewStored(packageID string) (station.Preview, error)
 }
@@ -64,49 +67,171 @@ var page = template.Must(template.New("page").Parse(pageHTML))
 
 // The data the template is filled with.
 type pageData struct {
-	Problem string
-	Preview *station.Preview // the sequence the operator asked to look at
-	Waiting []waitingRow
-	Vault   []vaultRow
+	Problem      string
+	Done         string        // a decision carried out a moment ago, said at the top
+	Waiting      []waitingRow  // oldest first
+	Decisions    []decisionRow // newest first
+	Vault        []vaultRow
+	VaultPreview *previewView // the stored sequence the operator asked to see
 }
 
 type waitingRow struct {
-	ID, Kind, PackageID string
-	StrandCount         int
-	ClaimedAt           string
-	Busy                bool
-	LastError           string
-	IsWrite             bool   // a write job: the approval is called Print
-	Printed             int    // a write being carried out: strands so far
-	IsRead              bool   // a read job: show the error rate and the seed
-	IsDiscard           bool   // a discard job: show why, and what Approve does
-	Reason              string // a discard job: the platform's reason
-	Seed                uint32 // the suggested seed
-	MaxPercent          float64
+	ID, PackageID, ShortID string
+	Strands                string // "4,454"
+	StrandCount            int
+	Claimed                clock
+	IsNew                  bool // arrived a few seconds ago
+	Busy                   bool
+	LastError              string
+	IsWrite                bool   // a write job: the action is Print DNA
+	Printed                int    // a write being carried out: strands so far
+	PrintedText            string // the same, with separators
+	IsRead                 bool   // a read job: show the error rate and the seed
+	IsDiscard              bool   // a discard job: show why, and that it cannot be undone
+	Reason                 string // a discard job: the platform's reason
+	Seed                   uint32 // the suggested seed
+	MaxPercent             float64
+	RejectProblem          string       // why the rejection just sent was refused
+	Preview                *previewView // the preview asked for from this card
 }
 
 type vaultRow struct {
-	PackageID string
-	Size      int64
-	StoredAt  string
+	PackageID, ShortID string
+	Strands            string
+	Stored             clock
+}
+
+type decisionRow struct {
+	At                 clock
+	Text               string
+	Reason             string // a rejection: the operator's words
+	PackageID, ShortID string
+}
+
+// clock is one moment, written twice: Machine for the datetime attribute of
+// a <time> element, Text for a reader. The page's script rewrites Text in
+// the browser's own time zone; without the script it stays in UTC.
+type clock struct{ Machine, Text string }
+
+func clockOf(t time.Time) clock {
+	return clock{Machine: t.UTC().Format(time.RFC3339), Text: t.UTC().Format("15:04 MST")}
+}
+
+// previewView is a station.Preview made ready for the page.
+type previewView struct {
+	FromVault bool
+	Shown     int
+	Total     string
+	Strands   []strandView
+}
+
+type strandView struct{ Title, Letters string }
+
+func viewOf(p station.Preview) *previewView {
+	view := &previewView{FromVault: p.FromVault, Shown: len(p.Strands), Total: commas(p.Total)}
+	for _, strand := range p.Strands {
+		view.Strands = append(view.Strands, strandView{Title: strandTitle(strand.Title), Letters: strand.Letters})
+	}
+	return view
+}
+
+// strandTitle turns the codec's "strand_000001" into "Strand 1". Any other
+// title is shown as it is.
+func strandTitle(title string) string {
+	digits, found := strings.CutPrefix(title, "strand_")
+	if !found {
+		return title
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return title
+	}
+	return "Strand " + commas(n)
+}
+
+// commas writes a count with a comma between thousands: 9707 gives "9,707".
+func commas(n int) string {
+	digits := strconv.Itoa(n)
+	if n < 0 {
+		return digits
+	}
+	// GO: a string is cut from the right, three digits at a time.
+	var groups []string
+	for len(digits) > 3 {
+		groups = append([]string{digits[len(digits)-3:]}, groups...)
+		digits = digits[:len(digits)-3]
+	}
+	return strings.Join(append([]string{digits}, groups...), ",")
+}
+
+// shortID is the part of an id that the eye can hold. The whole id stays on
+// the page, in a title attribute.
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8] + "…"
+}
+
+// sentence says what a decision did, in the words of the page.
+func sentence(d station.Decision) string {
+	if d.Outcome == "rejected" {
+		switch d.Kind {
+		case "read":
+			return "Rejected: read this DNA."
+		case "discard":
+			return "Rejected: delete this DNA. It stays in the vault."
+		default:
+			return "Rejected: write this DNA sequence."
+		}
+	}
+	switch d.Kind {
+	case "read":
+		// One decimal at most. Rounded first: 0.07 * 100 is not exactly 7.
+		percent := math.Round(d.ErrorRate*1000) / 10
+		return "Read sent to the platform, with " + strconv.FormatFloat(percent, 'f', -1, 64) + "% errors."
+	case "discard":
+		return "Deleted. The DNA is no longer in the vault."
+	default:
+		return "Printed. " + commas(d.StrandCount) + " strands are now stored as DNA."
+	}
 }
 
 const (
-	timeFormat      = "2006-01-02 15:04 MST"
 	maxReasonLength = 500
 	// A decision gets this long to be carried out, even if the operator
 	// closes the tab in the meantime.
 	decisionTimeout = 3 * time.Minute
+	// A decision is said at the top of the page for this long, and a new
+	// request is marked "New" for this long.
+	freshFor = 15 * time.Second
+	newFor   = 10 * time.Second
 )
 
 type handlers struct {
 	desk  Desk
 	vault VaultLister
+	now   func() time.Time
+}
+
+// show is what one rendering of the page adds to the lists.
+type show struct {
+	problem       string
+	rejectJob     string // the job whose rejection was refused...
+	rejectProblem string // ...and why
+	previewJob    string // the job whose preview was asked for...
+	preview       *station.Preview
 }
 
 // New builds the operator page's HTTP handler.
 func New(desk Desk, v VaultLister, password string) http.Handler {
-	h := &handlers{desk: desk, vault: v}
+	return newHandler(desk, v, password, time.Now)
+}
+
+// newHandler is New with the clock given, so that a test can decide what
+// "a moment ago" means.
+func newHandler(desk Desk, v VaultLister, password string, now func() time.Time) http.Handler {
+	h := &handlers{desk: desk, vault: v, now: now}
 
 	// GO (net/http routing): the standard router understands a method and
 	// {placeholders} in the pattern, so this small service needs no web
@@ -164,37 +289,40 @@ func requirePassword(password string, next http.Handler) http.Handler {
 
 // show handles GET /: the page.
 func (h *handlers) show(w http.ResponseWriter, _ *http.Request) {
-	h.render(w, http.StatusOK, "")
+	h.renderWith(w, http.StatusOK, show{})
 }
 
 // previewJob handles the Preview button of a waiting job.
 func (h *handlers) previewJob(w http.ResponseWriter, r *http.Request) {
 	preview, err := h.desk.PreviewJob(r.Context(), r.PathValue("id"))
-	h.showPreview(w, preview, err)
+	h.showPreview(w, r.PathValue("id"), preview, err)
 }
 
 // previewStored handles the preview link of a sequence in the vault.
 func (h *handlers) previewStored(w http.ResponseWriter, r *http.Request) {
 	preview, err := h.desk.PreviewStored(r.PathValue("id"))
-	h.showPreview(w, preview, err)
+	h.showPreview(w, "", preview, err)
 }
 
-// showPreview renders the page with a preview on it, or says why not.
-func (h *handlers) showPreview(w http.ResponseWriter, preview station.Preview, err error) {
+// showPreview renders the page with a preview on it, or says why not. The
+// preview of a job opens in that job's card; the one of a stored sequence
+// (jobID is "") opens next to the vault list.
+func (h *handlers) showPreview(w http.ResponseWriter, jobID string, preview station.Preview, err error) {
 	switch {
 	case err == nil:
-		h.renderWith(w, http.StatusOK, "", &preview)
+		h.renderWith(w, http.StatusOK, show{previewJob: jobID, preview: &preview})
 	case errors.Is(err, station.ErrNotWaiting):
-		h.render(w, http.StatusNotFound, "That job is no longer waiting. It may already have been decided.")
+		h.render(w, http.StatusNotFound, "That request is no longer waiting. It may already have been decided.")
 	case errors.Is(err, os.ErrNotExist):
-		h.render(w, http.StatusNotFound, "That sequence is not in the vault.")
+		h.render(w, http.StatusNotFound, "That DNA sequence is not in the vault.")
 	default:
 		slog.Error("preview failed", "error", err)
 		h.render(w, http.StatusBadGateway, "The preview could not be shown: "+err.Error())
 	}
 }
 
-// approve handles the Approve button (called Print on a write job).
+// approve handles the action button of a job: Print DNA, Read DNA or Delete
+// permanently. The route keeps its name: all three are the operator's yes.
 func (h *handlers) approve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := decisionContext(r)
 	defer cancel()
@@ -258,7 +386,12 @@ func (h *handlers) reject(w http.ResponseWriter, r *http.Request) {
 	// FormValue reads a field of the submitted form.
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if reason == "" || utf8.RuneCountInString(reason) > maxReasonLength {
-		h.render(w, http.StatusBadRequest, "To reject a job, give a reason of 1 to 500 characters.")
+		// Said in the card of that job, next to the field, with the block
+		// left open: the operator is looking there, not at the top.
+		h.renderWith(w, http.StatusBadRequest, show{
+			rejectJob:     r.PathValue("id"),
+			rejectProblem: "Nothing was rejected. Give a reason (1 to 500 characters).",
+		})
 		return
 	}
 	ctx, cancel := decisionContext(r)
@@ -283,9 +416,12 @@ func (h *handlers) afterDecision(w http.ResponseWriter, r *http.Request, decisio
 		// that repeats the GET, not the decision.
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case errors.Is(err, station.ErrNotWaiting):
-		h.render(w, http.StatusNotFound, "That job is no longer waiting. It may already have been decided.")
+		h.render(w, http.StatusNotFound, "That request is no longer waiting. It may already have been decided.")
 	case errors.Is(err, station.ErrBusy):
-		h.render(w, http.StatusConflict, "That job is already being processed.")
+		// A second click while the first is being carried out. Nothing went
+		// wrong: answer like the first click, and the page shows the work
+		// in progress.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	default:
 		slog.Error("operator decision failed", "decision", decision, "job", r.PathValue("id"), "error", err)
 		// Not a redirect: the operator must see that it did not work. The
@@ -296,24 +432,48 @@ func (h *handlers) afterDecision(w http.ResponseWriter, r *http.Request, decisio
 
 // render writes the page with the given status and an optional problem line.
 func (h *handlers) render(w http.ResponseWriter, status int, problem string) {
-	h.renderWith(w, status, problem, nil)
+	h.renderWith(w, status, show{problem: problem})
 }
 
-// renderWith is render, with a preview to show above the lists.
-func (h *handlers) renderWith(w http.ResponseWriter, status int, problem string, preview *station.Preview) {
-	data := pageData{Problem: problem, Preview: preview}
+// renderWith writes the page: the lists as they are now, plus what this one
+// request adds (a problem, a preview).
+func (h *handlers) renderWith(w http.ResponseWriter, status int, add show) {
+	now := h.now()
+	data := pageData{Problem: add.problem}
+
 	for _, wait := range h.desk.Waiting() {
-		data.Waiting = append(data.Waiting, waitingRow{
-			ID: wait.Job.ID, Kind: wait.Job.Kind, PackageID: wait.Job.PackageID,
-			StrandCount: wait.Job.StrandCount,
-			ClaimedAt:   wait.Job.ClaimedAt.UTC().Format(timeFormat),
-			Busy:        wait.Busy, LastError: wait.LastError,
-			IsWrite: wait.Job.Kind == "write", Printed: wait.Printed,
+		row := waitingRow{
+			ID: wait.Job.ID, PackageID: wait.Job.PackageID, ShortID: shortID(wait.Job.PackageID),
+			StrandCount: wait.Job.StrandCount, Strands: commas(wait.Job.StrandCount),
+			Claimed: clockOf(wait.Job.ClaimedAt),
+			IsNew:   now.Sub(wait.Job.ClaimedAt) < newFor,
+			Busy:    wait.Busy, LastError: wait.LastError,
+			IsWrite: wait.Job.Kind == "write", Printed: wait.Printed, PrintedText: commas(wait.Printed),
 			IsRead: wait.Job.Kind == "read", Seed: wait.Seed,
 			IsDiscard: wait.Job.Kind == "discard", Reason: reasonOf(wait.Job),
 			MaxPercent: station.MaxErrorRate * 100,
+		}
+		if wait.Job.ID == add.rejectJob {
+			row.RejectProblem = add.rejectProblem
+		}
+		if add.preview != nil && wait.Job.ID == add.previewJob {
+			row.Preview = viewOf(*add.preview)
+		}
+		data.Waiting = append(data.Waiting, row)
+	}
+
+	for i, d := range h.desk.Decisions() {
+		// The newest one, while it is fresh, is also said at the top: that
+		// is the answer to "did my click work?".
+		if i == 0 && now.Sub(d.At) < freshFor {
+			data.Done = sentence(d)
+		}
+		data.Decisions = append(data.Decisions, decisionRow{
+			At: clockOf(d.At), Text: sentence(d), Reason: d.Reason,
+			PackageID: d.PackageID, ShortID: shortID(d.PackageID),
 		})
 	}
+
 	items, err := h.vault.List()
 	if err != nil {
 		slog.Error("could not list the vault", "error", err)
@@ -321,9 +481,12 @@ func (h *handlers) renderWith(w http.ResponseWriter, status int, problem string,
 	}
 	for _, item := range items {
 		data.Vault = append(data.Vault, vaultRow{
-			PackageID: item.PackageID, Size: item.Size,
-			StoredAt: item.StoredAt.UTC().Format(timeFormat),
+			PackageID: item.PackageID, ShortID: shortID(item.PackageID),
+			Strands: commas(item.Strands), Stored: clockOf(item.StoredAt),
 		})
+	}
+	if add.preview != nil && add.previewJob == "" {
+		data.VaultPreview = viewOf(*add.preview)
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

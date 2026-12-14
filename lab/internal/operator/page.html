@@ -3,127 +3,251 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lab operator</title>
+<title>Lab operator · DNA vault</title>
+<!-- The tab icon, the same as the customer portal's. It is written here as a
+     data: address, so the browser fetches nothing for it. In such an address
+     "#" must be written %23. -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317494d'/%3E%3Cpath d='M10 6c0 6 12 6 12 10s-12 4-12 10M22 6c0 6-12 6-12 10s12 4 12 10' fill='none' stroke='%23f4f1ea' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpath d='M12.5 11h7M12.5 21h7' stroke='%23e0a458' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1c2430; }
-  h1 { font-size: 1.5rem; margin-bottom: 0; }
-  h2 { font-size: 1.1rem; margin-top: 2.5rem; }
-  .lead { color: #5a6676; margin-top: .25rem; }
-  .job { border: 1px solid #d5dbe3; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; margin: 0 0 1rem; }
-  dt { color: #5a6676; }
-  dd { margin: 0; }
+  /* The colours and shapes of the customer portal, written out here: this
+     page loads nothing from anywhere, not even a font. */
+  :root {
+    --bg: #faf9f5; --card: #fff; --ink: #1d2628; --soft: #566264; --line: #e2dfd6;
+    --main: #17494d; --main-ink: #faf9f5; --tint: #e3ecec;
+    --danger: #a4251a; --danger-tint: #fcecea; --ok-tint: #e2f1e6; --ok: #17553a;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 0; color: var(--ink); background: var(--bg); }
+  :focus-visible { outline: 3px solid #4d8f94; outline-offset: 2px; }
+
+  .bar { background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
+  .bar div { max-width: 1240px; margin: 0 auto; padding: 0 1.5rem; height: 56px; display: flex; align-items: center; gap: .75rem; }
+  .bar svg { width: 28px; height: 28px; flex: none; }
+  .bar b { font-weight: 600; }
+  .bar h1 { font-size: 1rem; font-weight: 400; color: var(--soft); margin: 0; padding-left: .75rem; border-left: 1px solid var(--line); }
+  .bar p { margin: 0 0 0 auto; font-size: 1rem; color: var(--soft); text-align: right; }
+
+  main { max-width: 1240px; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
+  .lead { color: var(--soft); margin: 0; }
+  h2 { font-size: 1.25rem; font-weight: 600; margin: 0 0 .5rem; }
+  h2 small { font-size: 1rem; font-weight: 400; color: var(--soft); }
+  h3 { font-size: 1.1rem; font-weight: 600; margin: 0; }
+  .hint { color: var(--soft); font-size: 1rem; margin: .5rem 0 0; }
+  .empty { color: var(--soft); margin: 0; }
   code { font: .9em ui-monospace, monospace; }
-  .actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
-  .actions form { display: flex; gap: .5rem; margin: 0; }
-  button { font: inherit; padding: .4rem 1rem; border-radius: 6px; border: 1px solid #1c2430; background: #fff; cursor: pointer; }
-  button.approve { background: #1c2430; color: #fff; }
-  input[type=text] { font: inherit; padding: .4rem .6rem; border: 1px solid #9aa5b4; border-radius: 6px; min-width: 16rem; }
-  input[type=number] { font: inherit; padding: .4rem .6rem; border: 1px solid #9aa5b4; border-radius: 6px; width: 8rem; }
-  label { display: flex; gap: .4rem; align-items: center; color: #5a6676; }
-  .hint { color: #5a6676; font-size: .9rem; margin: .5rem 0 0; }
-  .problem { background: #fdecec; border: 1px solid #e0a3a3; border-radius: 6px; padding: .5rem .75rem; margin: 0 0 1rem; }
-  .empty { color: #5a6676; }
-  progress { width: 100%; height: 1rem; }
-  .preview { border: 1px solid #9aa5b4; border-radius: 8px; padding: 1rem; margin: 1rem 0; background: #f7f9fb; }
-  .preview h2 { margin-top: 0; }
-  .strand { margin: .75rem 0 0; }
+  a { color: var(--main); }
+
+  /* The place of the confirmation is always there, so that the cards below
+     do not jump when a sentence appears in it. */
+  .notice { min-height: 3rem; display: flex; align-items: center; margin: .5rem 0; }
+  .done { margin: 0; padding: .3rem .9rem; border-radius: 999px; background: var(--ok-tint); color: var(--ok); font-weight: 600; }
+  .problem { background: var(--danger-tint); border: 1px solid #e3aaa4; color: var(--danger); border-radius: 8px; padding: .5rem .75rem; margin: .5rem 0; }
+
+  .columns { display: grid; gap: 1.5rem; align-items: start; }
+  .panel, .job { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; }
+  .job { margin-bottom: .9rem; border-left: 5px solid var(--main); }
+  .job.discard { border-left-color: var(--danger); }
+  .panel + .panel { margin-top: 1rem; }
+
+  .job header { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+  .job header time { margin-left: auto; color: var(--soft); font-size: 1rem; }
+  .badge { display: inline-flex; align-items: center; gap: .3rem; padding: .05rem .6rem; border-radius: 999px; background: var(--tint); color: var(--main); font-size: 1rem; font-weight: 600; }
+  .badge svg { width: 1em; height: 1em; }
+  .discard .badge { background: var(--danger-tint); color: var(--danger); }
+  .new { padding: .05rem .5rem; border-radius: 999px; background: #f6e3c5; color: #6b4508; font-size: .9rem; font-weight: 600; }
+  .facts { margin: .35rem 0 .7rem; color: var(--soft); }
+  .facts b { color: var(--ink); font-weight: 400; }
+  .warn { color: var(--danger); margin: 0 0 .7rem; }
+
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-start; }
+  .actions form { margin: 0; }
+  .go { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+  button { font: inherit; padding: .45rem 1.1rem; border-radius: 8px; border: 1px solid #9aa5a6; background: var(--card); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--main); border-color: var(--main); color: var(--main-ink); font-weight: 600; }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .55; cursor: default; }
+  label { display: grid; gap: .2rem; justify-items: start; }
+  details label { margin-top: .3rem; }
+  label small, .field small { display: block; color: var(--soft); font-size: 1rem; }
+  input { font: inherit; padding: .4rem .6rem; border: 1px solid #8b9798; border-radius: 8px; background: var(--card); color: var(--ink); }
+  input[type=number] { width: 9rem; }
+  input[type=text] { width: 100%; }
+
+  details > summary { cursor: pointer; color: var(--main); padding: .45rem 0; width: max-content; max-width: 100%; }
+  details.reject { margin-left: auto; }
+  details.reject[open] { flex-basis: 100%; margin-left: 0; border-top: 1px solid var(--line); margin-top: .25rem; }
+  details.reject form { display: grid; gap: .5rem; }
+  details.reject button { justify-self: start; }
+  details.replay { flex-basis: 100%; }
+
+  progress { width: 100%; height: 1rem; accent-color: var(--main); }
+
+  .preview { margin-top: .8rem; padding: .7rem .9rem; border: 1px dashed #9aa5a6; border-radius: 8px; background: var(--bg); }
+  .preview p { margin: 0; }
+  .strands { max-height: 160px; overflow: auto; margin-top: .5rem; }
+  .strand { margin: 0 0 .5rem; }
+  .strand span { display: block; color: var(--soft); font-size: 1rem; }
   .strand code { display: block; overflow-wrap: anywhere; }
-  .strand .title { color: #5a6676; }
-  a { color: inherit; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid #e3e7ed; }
-  th { color: #5a6676; font-weight: normal; }
+
+  ul.log { list-style: none; margin: 0; padding: 0; }
+  ul.log li { padding: .4rem 0; border-top: 1px solid var(--line); font-size: 1rem; }
+  ul.log li:first-child { border-top: 0; }
+  ul.log .meta { display: block; color: var(--soft); }
+  table { border-collapse: collapse; width: 100%; font-size: 1rem; }
+  th, td { text-align: left; padding: .35rem .6rem .35rem 0; border-top: 1px solid var(--line); }
+  th { color: var(--soft); font-weight: 400; border-top: 0; }
+
+  /* A wide and tall enough window: decisions on the left, the record and
+     the vault on the right. The right column scrolls by itself. Anything
+     smaller: one column, and the page scrolls as a page. */
+  @media (min-width: 1100px) {
+    .columns { grid-template-columns: minmax(0, 1fr) 420px; }
+  }
+  @media (min-width: 1100px) and (min-height: 650px) {
+    .side { position: sticky; top: 72px; max-height: calc(100vh - 88px); overflow: auto; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .done, .new { animation: arrive .6s ease-out; }
+    @keyframes arrive { from { opacity: 0; transform: translateY(-4px); } }
+  }
 </style>
 </head>
 <body>
-<h1>Lab operator</h1>
-<p class="lead">Nothing is written to the vault, and nothing is read from it, until you approve it here.</p>
+<div class="bar"><div>
+  <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#17494d"/><path d="M10 6c0 6 12 6 12 10s-12 4-12 10M22 6c0 6-12 6-12 10s12 4 12 10" fill="none" stroke="#f4f1ea" stroke-width="2.2" stroke-linecap="round"/><path d="M12.5 11h7M12.5 21h7" stroke="#e0a458" stroke-width="2" stroke-linecap="round"/></svg>
+  <b>DNA vault</b>
+  <h1>Lab operator</h1>
+  <p id="refresh-note" role="status"><noscript>Reload the page to see new requests.</noscript></p>
+</div></div>
+
+<main>
+<p class="lead">Nothing is written, read or deleted at the lab until you decide here. In this demo, printing and reading are simulated.</p>
 
 {{/* Everything between double braces is filled in by html/template, and
      ESCAPED for the place it lands in: text, an attribute or a URL. A value
      such as <script> is shown as those characters, never run. */}}
-{{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}
+<div id="problem">{{if .Problem}}<p class="problem" role="alert">{{.Problem}}</p>{{end}}</div>
 
-{{/* The sequence the operator asked to look at. It sits outside #live, so
-     the refresh below leaves it in place. */}}
-<div id="preview">
-{{with .Preview}}
-<section class="preview">
-  <h2>Preview of <code>{{.PackageID}}</code></h2>
-  <p class="lead">{{if .FromVault}}In the vault: this is the stored sequence.{{else}}Not written yet: this is the design the platform asks you to print. Nothing was stored.{{end}}
-  First {{len .Strands}} of {{.Total}} strands. <a href="/">Close</a></p>
-  {{range .Strands}}
-  <p class="strand"><code class="title">&gt;{{.Title}}</code><code>{{.Letters}}</code></p>
-  {{end}}
-</section>
-{{end}}
+{{/* One preview, used in a card and next to the vault list. */}}
+{{define "preview"}}
+<div class="preview">
+  <p>{{if .FromVault}}<strong>Stored DNA.</strong> This DNA is stored in the vault.{{else}}<strong>Preview: not written yet.</strong> This is the DNA sequence the platform asks you to print. Nothing is stored yet.{{end}}
+  First {{.Shown}} of {{.Total}} strands. <a href="/" data-close-preview>Close preview</a></p>
+  <div class="strands" tabindex="0" role="region" aria-label="First strands of the DNA sequence">
+    {{range .Strands}}<p class="strand"><span>{{.Title}}</span><code>{{.Letters}}</code></p>
+    {{end}}
+  </div>
 </div>
+{{end}}
 
 {{/* Everything inside #live is replaced every three seconds by the script
      at the bottom of the page. */}}
-<div id="live" data-refresh="3000">
-<h2>Waiting for your decision ({{len .Waiting}})</h2>
+<div id="live" data-refresh="3000" data-waiting="{{len .Waiting}}">
+<div class="notice">{{if .Done}}<p class="done" role="status">{{.Done}}</p>{{end}}</div>
+
+<div class="columns">
+<div>
+<h2>Waiting for your decision ({{len .Waiting}}) {{if .Waiting}}<small>· oldest first</small>{{end}}</h2>
 {{range .Waiting}}
-<section class="job">
-  <dl>
-    <dt>Job</dt><dd>{{if .IsRead}}Read a sequence back, for a recovery{{else if .IsDiscard}}Delete a sequence from the vault{{else}}Write a sequence to the vault{{end}}</dd>
-    <dt>Package</dt><dd><code>{{.PackageID}}</code></dd>
-    <dt>Size</dt><dd>{{.StrandCount}} strands</dd>
-    <dt>Received</dt><dd>{{.ClaimedAt}}</dd>
-    {{if .IsDiscard}}<dt>Why</dt><dd>{{if .Reason}}{{.Reason}}{{else}}The package failed verification.{{end}}</dd>{{end}}
-  </dl>
+<section class="job{{if .IsDiscard}} discard{{end}}" data-job="{{.ID}}" data-package="{{.PackageID}}">
+  <header>
+    {{if .IsRead}}<span class="badge"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Read</span>
+    {{else if .IsDiscard}}<span class="badge"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Delete</span>
+    {{else}}<span class="badge"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Write</span>{{end}}
+    <h3>{{if .IsRead}}Read this DNA, so the customer can get the file back{{else if .IsDiscard}}Delete this DNA from the vault{{else}}Write this DNA sequence to the vault{{end}}</h3>
+    {{if .IsNew}}<span class="new">New</span>{{end}}
+    <time datetime="{{.Claimed.Machine}}" data-prefix="Asked at ">Asked at {{.Claimed.Text}}</time>
+  </header>
+  <p class="facts">DNA sequence <code title="{{.PackageID}}">{{.ShortID}}</code> · <b>{{.Strands}} strands</b></p>
+  {{if .IsDiscard}}<p class="warn"><strong>Why:</strong> {{if .Reason}}{{.Reason}}{{else}}The file failed its check.{{end}} Deleting cannot be undone: the DNA is removed from the vault.</p>{{end}}
   {{if .LastError}}<p class="problem">The last attempt failed: {{.LastError}}</p>{{end}}
   {{if .Busy}}
   {{if .IsWrite}}
-  <p class="empty">Printing strand {{.Printed}} of {{.StrandCount}}</p>
+  <p class="empty">Printing strand {{.PrintedText}} of {{.Strands}}</p>
   <progress max="{{.StrandCount}}" value="{{.Printed}}" aria-label="Strands printed"></progress>
   {{else}}
   <p class="empty">In progress…</p>
   {{end}}
   {{else}}
   <div class="actions">
-    <form method="post" action="/jobs/{{.ID}}/preview" data-async>
-      <button type="submit">Preview</button>
-    </form>
-    <form method="post" action="/jobs/{{.ID}}/approve"{{if .IsWrite}} data-async{{end}}>
+    <form class="go" method="post" action="/jobs/{{.ID}}/approve"{{if .IsWrite}} data-async{{end}}>
       {{if .IsRead}}
-      <label>Read errors (%)
+      <label>Errors in this read (%)
         <input type="number" name="error_rate" value="1" min="0" max="{{.MaxPercent}}" step="0.1" required>
-      </label>
-      <label>Seed
-        <input type="number" name="seed" value="{{.Seed}}" min="0" max="4294967295" step="1" required>
+        <small>0 to {{.MaxPercent}}. In this demo, 1% is repaired and 4% is too much.</small>
       </label>
       {{end}}
-      <button class="approve" type="submit">{{if .IsWrite}}Print{{else}}Approve{{end}}</button>
+      <button class="{{if .IsDiscard}}danger{{else}}primary{{end}}" type="submit">{{if .IsRead}}Read DNA{{else if .IsDiscard}}Delete permanently{{else}}Print DNA{{end}}</button>
+      {{if .IsRead}}
+      <details class="replay" data-keep="replay-{{.ID}}">
+        <summary>Replay options</summary>
+        <label>Seed
+          <input type="number" name="seed" value="{{.Seed}}" min="0" max="4294967295" step="1" required>
+          <small>Leave as is. The same seed gives the same read, errors included.</small>
+        </label>
+      </details>
+      {{end}}
     </form>
-    <form method="post" action="/jobs/{{.ID}}/reject">
-      <input type="text" name="reason" required maxlength="500" placeholder="Reason for rejecting" aria-label="Reason for rejecting">
-      <button type="submit">Reject</button>
+    <form method="post" action="/jobs/{{.ID}}/preview" data-async>
+      <button type="submit">{{if .IsWrite}}Preview DNA{{else}}View stored DNA{{end}}</button>
     </form>
+    {{/* Rejecting takes two gestures: open this block, then send it. */}}
+    <details{{if .RejectProblem}} open{{end}} class="reject" data-keep="reject-{{.ID}}">
+      <summary>Reject…</summary>
+      <form method="post" action="/jobs/{{.ID}}/reject">
+        <label>Reason (shown to the customer)
+          <input type="text" name="reason" required maxlength="500">
+        </label>
+        {{if .RejectProblem}}<p class="problem" role="alert">{{.RejectProblem}}</p>{{end}}
+        <p class="hint">{{if .IsRead}}Rejecting cannot be undone: this request fails, and the customer has to ask again. The DNA stays in the vault.{{else if .IsDiscard}}Rejecting cannot be undone: the DNA stays in the vault, with your reason on record.{{else}}Rejecting cannot be undone: the customer's file fails and is never stored.{{end}}</p>
+        <button type="submit">Reject request</button>
+      </form>
+    </details>
   </div>
-  {{if .IsWrite}}<p class="hint">Print writes the sequence to the vault, strand by strand (a simulated synthesis). Preview shows the first strands and stores nothing.</p>{{end}}
-  {{if .IsDiscard}}<p class="hint">This package failed after its sequence was written, and will never be vaulted. Approve deletes its sequence from the vault; this cannot be undone. Reject keeps it, with your reason.</p>{{end}}
-  {{if .IsRead}}<p class="hint">The sequence in the vault is not changed: a copy is read with this share of wrong letters. The same seed gives the same read.</p>{{end}}
+  {{if .IsWrite}}<p class="hint">Printing writes this DNA to the vault, strand by strand. Preview stores nothing.</p>{{end}}
+  {{if .IsRead}}<p class="hint">The DNA in the vault is not changed. A copy is read with this share of errors.</p>{{end}}
   {{end}}
+  <div data-preview-for="{{.ID}}">{{with .Preview}}{{template "preview" .}}{{end}}</div>
 </section>
 {{else}}
-<p class="empty">No job is waiting. New jobs appear here by themselves.</p>
-{{end}}
-
-<h2>In the vault ({{len .Vault}})</h2>
-{{if .Vault}}
-<table>
-  <tr><th>Package</th><th>Size</th><th>Stored</th><th></th></tr>
-  {{range .Vault}}
-  <tr><td><code>{{.PackageID}}</code></td><td>{{.Size}} bytes</td><td>{{.StoredAt}}</td><td><a href="/vault/{{.PackageID}}">Preview</a></td></tr>
-  {{end}}
-</table>
-{{else}}
-<p class="empty">The vault is empty.</p>
+<p class="empty panel">Nothing is waiting. New requests from the platform appear here by themselves.</p>
 {{end}}
 </div>
-<p class="hint" id="refresh-note">This page checks for new jobs every 3 seconds.</p>
+
+<div class="side" tabindex="0" role="region" aria-label="Recent decisions and the vault">
+<section class="panel">
+  <h2>Recent decisions</h2>
+  {{if .Decisions}}
+  <ul class="log">
+    {{range .Decisions}}
+    <li>{{.Text}}{{if .Reason}} Reason: {{.Reason}}{{end}}
+      <span class="meta"><time datetime="{{.At.Machine}}">{{.At.Text}}</time> · <code title="{{.PackageID}}">{{.ShortID}}</code></span></li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="empty">Nothing decided yet. What you decide is listed here.</p>
+  {{end}}
+</section>
+
+<section class="panel">
+  <h2>Stored as DNA ({{len .Vault}})</h2>
+  {{if .Vault}}
+  <table>
+    <tr><th>DNA sequence</th><th>Length</th><th>Stored</th><th></th></tr>
+    {{range .Vault}}
+    <tr><td><code title="{{.PackageID}}">{{.ShortID}}</code></td><td>{{.Strands}} strands</td><td><time datetime="{{.Stored.Machine}}">{{.Stored.Text}}</time></td><td><a href="/vault/{{.PackageID}}" aria-label="View DNA sequence {{.ShortID}}">View</a></td></tr>
+    {{end}}
+  </table>
+  {{else}}
+  <p class="empty">The vault is empty.</p>
+  {{end}}
+  <div data-preview-for="vault">{{with .VaultPreview}}{{template "preview" .}}{{end}}</div>
+</section>
+</div>
+</div>
+</div>
+</main>
 
 <script>
 // Every three seconds: fetch this same page and swap in its #live part.
@@ -135,18 +259,73 @@
 (function () {
   var live = document.getElementById("live");
   var note = document.getElementById("refresh-note");
+  var CHECKING = "Checking for new requests every 3 seconds.";
+  var PAUSED = "Paused while you type.";
+  // The #live part as the server last sent it. What is on screen differs
+  // from it (local times, an open block, a preview put back), so "did
+  // anything change?" is asked of this copy, not of the screen.
+  var lastSent = live.innerHTML;
 
-  // Do not pull the form from under someone who is using it: skip a round
-  // while a field has the focus or holds something typed.
-  function inUse() {
-    if (live.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return true;
+  // Do not pull a form from under someone who has typed in it. A field
+  // that only has the focus does not stop the refresh.
+  function typing() {
     return Array.prototype.some.call(live.querySelectorAll("input"), function (input) {
       return input.value !== input.defaultValue;
     });
   }
 
+  // The server writes times in UTC. Here they become the browser's own.
+  function localTimes(root) {
+    Array.prototype.forEach.call(root.querySelectorAll("time[datetime]"), function (el) {
+      var at = new Date(el.getAttribute("datetime"));
+      if (isNaN(at)) return;
+      el.textContent = (el.dataset.prefix || "") + at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    });
+  }
+
+  function title() {
+    var waiting = Number(live.dataset.waiting) || 0;
+    document.title = (waiting ? "(" + waiting + ") " : "") + "Lab operator · DNA vault";
+  }
+
+  // Replace #live, and put back what belongs to the person in front of it:
+  // the blocks they opened, the previews they asked for, and the focus.
+  function swap(html) {
+    var open = Array.prototype.map.call(live.querySelectorAll("details[open][data-keep]"), function (d) { return d.dataset.keep; });
+    var previews = {};
+    Array.prototype.forEach.call(live.querySelectorAll("[data-preview-for]"), function (slot) {
+      if (slot.innerHTML.trim()) previews[slot.dataset.previewFor] = slot.innerHTML;
+    });
+    var active = document.activeElement, focus = null;
+    if (active && live.contains(active) && active.name && active.form) {
+      focus = { action: active.form.getAttribute("action"), name: active.name };
+    }
+
+    live.innerHTML = html;
+    lastSent = html;
+    // A fresh page carries its own data-waiting on #live; read it from the
+    // number in the heading's parent instead: the attribute is not swapped.
+    live.dataset.waiting = live.querySelectorAll("section.job").length;
+
+    Array.prototype.forEach.call(live.querySelectorAll("details[data-keep]"), function (d) {
+      if (open.indexOf(d.dataset.keep) >= 0) d.open = true;
+    });
+    Array.prototype.forEach.call(live.querySelectorAll("[data-preview-for]"), function (slot) {
+      var kept = previews[slot.dataset.previewFor];
+      if (kept && !slot.innerHTML.trim()) slot.innerHTML = kept;
+    });
+    if (focus) {
+      Array.prototype.forEach.call(live.querySelectorAll("form"), function (form) {
+        if (form.getAttribute("action") === focus.action && form.elements[focus.name]) form.elements[focus.name].focus();
+      });
+    }
+    localTimes(live);
+    title();
+  }
+
   function refresh() {
-    if (document.hidden || inUse()) return;
+    if (document.hidden) return;
+    if (typing()) { note.textContent = PAUSED; return; }
     fetch("/", { headers: { Accept: "text/html" }, cache: "no-store" })
       .then(function (response) {
         if (!response.ok) throw new Error("status " + response.status);
@@ -155,13 +334,18 @@
       .then(function (html) {
         var fresh = new DOMParser().parseFromString(html, "text/html").getElementById("live");
         // Checked again: the answer may arrive after someone started typing.
-        if (fresh && !inUse() && fresh.innerHTML !== live.innerHTML) live.innerHTML = fresh.innerHTML;
-        note.textContent = "This page checks for new jobs every 3 seconds.";
+        if (typing()) { note.textContent = PAUSED; return; }
+        if (fresh && fresh.innerHTML !== lastSent) swap(fresh.innerHTML);
+        note.textContent = CHECKING;
       })
       .catch(function () {
         note.textContent = "Could not refresh: the lab did not answer. Trying again.";
       });
   }
+
+  note.textContent = CHECKING;
+  localTimes(document);
+  title();
 
   // While a print is running, look again quickly so the bar moves; the
   // rest of the time, every three seconds.
@@ -169,6 +353,20 @@
     refresh();
     setTimeout(tick, live.querySelector("progress") ? 400 : Number(live.dataset.refresh));
   })();
+
+  // The pause is said as soon as a key is pressed, not at the next round.
+  document.addEventListener("input", function () {
+    note.textContent = typing() ? PAUSED : CHECKING;
+  });
+
+  // "Close preview" empties the preview where it is. On the page of one
+  // preview (/vault/<id>), or without this script, it is a link back to /.
+  document.addEventListener("click", function (event) {
+    var close = event.target.closest && event.target.closest("[data-close-preview]");
+    if (!close || location.pathname !== "/") return;
+    event.preventDefault();
+    close.closest("[data-preview-for]").innerHTML = "";
+  });
 
   // The Print and Preview forms (marked data-async) are sent from here and
   // the page stays where it is. A plain form submit would leave the browser
@@ -181,10 +379,18 @@
   // replaced at every refresh, and a listener on one of them would be lost.
   document.addEventListener("submit", function (event) {
     var form = event.target;
-    if (!form.hasAttribute || !form.hasAttribute("data-async")) return;
+    if (!form.getAttribute) return;
+    var button = form.querySelector("button[type=submit]");
+    if (!form.hasAttribute("data-async")) {
+      // A plain form: let it go, then grey its button so that a second
+      // click sends nothing.
+      setTimeout(function () { if (button) button.disabled = true; }, 0);
+      return;
+    }
     event.preventDefault();
-    var button = form.querySelector("button");
     if (button) button.disabled = true;
+    var card = form.closest("[data-job]");
+    var jobId = card ? card.dataset.job : "";
 
     var sent = fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), cache: "no-store" });
     // The job turns busy within a moment: show it without waiting 3 seconds.
@@ -193,13 +399,14 @@
       .then(function (response) { return response.text(); })
       .then(function (html) {
         var answer = new DOMParser().parseFromString(html, "text/html");
-        // A preview comes back in the answer; so does a problem line.
-        var preview = answer.getElementById("preview");
-        if (preview && preview.innerHTML.trim()) document.getElementById("preview").innerHTML = preview.innerHTML;
-        var problem = answer.querySelector("body > .problem");
-        var shown = document.querySelector("body > .problem");
-        if (shown) shown.remove();
-        if (problem) document.getElementById("preview").before(document.importNode(problem, true));
+        // A preview comes back inside the card of its job; so does a
+        // problem line, at the top.
+        var selector = '[data-preview-for="' + jobId + '"]';
+        var preview = jobId && answer.querySelector(selector);
+        var slot = jobId && live.querySelector(selector);
+        if (preview && slot && preview.innerHTML.trim()) slot.innerHTML = preview.innerHTML;
+        var problem = answer.getElementById("problem");
+        document.getElementById("problem").innerHTML = problem ? problem.innerHTML : "";
       })
       .catch(function () {
         note.textContent = "Could not send: the lab did not answer.";

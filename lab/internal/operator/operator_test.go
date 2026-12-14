@@ -32,11 +32,14 @@ type fakeDesk struct {
 	rejected    map[string]string
 	approveErr  error
 
+	decisions       []station.Decision
 	preview         station.Preview // what a preview answers
 	previewErr      error
 	previewedJobs   []string
 	previewedStored []string
 }
+
+func (f *fakeDesk) Decisions() []station.Decision { return f.decisions }
 
 func (f *fakeDesk) PreviewJob(_ context.Context, id string) (station.Preview, error) {
 	if f.previewErr != nil {
@@ -70,6 +73,15 @@ func (f *fakeDesk) Reject(_ context.Context, id, reason string) error {
 	return nil
 }
 
+// testNow is "now" for the page under test: a few seconds after the job of
+// newPage was claimed.
+var testNow = time.Date(2026, 12, 14, 9, 0, 30, 0, time.UTC)
+
+// newAt builds the page with its clock set to testNow.
+func newAt(desk Desk, v VaultLister) http.Handler {
+	return newHandler(desk, v, password, func() time.Time { return testNow })
+}
+
 type fakeVault struct{ items []vault.Item }
 
 func (f fakeVault) List() ([]vault.Item, error) { return f.items, nil }
@@ -82,7 +94,7 @@ func newPage() (http.Handler, *fakeDesk) {
 			ClaimedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
 		}}},
 	}
-	return New(desk, fakeVault{}, password), desk
+	return newAt(desk, fakeVault{}), desk
 }
 
 // request sends one request; pass "" as the password to send no credentials.
@@ -139,7 +151,7 @@ func TestThePageListsWaitingJobsWithBothDecisions(t *testing.T) {
 	}
 	page := rec.Body.String()
 	for _, want := range []string{
-		packageID, "4454",
+		packageID, "4,454",
 		`action="/jobs/` + jobID + `/approve"`,
 		`action="/jobs/` + jobID + `/reject"`,
 		`name="reason"`,
@@ -254,18 +266,17 @@ func TestAnApprovalThatFailsSaysSo(t *testing.T) {
 		t.Errorf("an unknown job: status %d, want 404", rec.Code)
 	}
 	desk.approveErr = station.ErrBusy
-	if rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{}); rec.Code != http.StatusConflict {
-		t.Errorf("a busy job: status %d, want 409", rec.Code)
-	}
+	// A second click on a job being carried out is no failure: see
+	// TestASecondClickOnABusyJobIsNotAnError.
 }
 
 func TestThePageShowsWhatIsInTheVault(t *testing.T) {
 	desk := &fakeDesk{rejected: map[string]string{}}
-	h := New(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 548712}}}, password)
+	h := newAt(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 548712, Strands: 4454}}})
 
 	page := request(h, http.MethodGet, "/", password, nil).Body.String()
 
-	if !strings.Contains(page, packageID) || !strings.Contains(page, "548712") {
+	if !strings.Contains(page, packageID) || !strings.Contains(page, "4,454 strands") {
 		t.Errorf("the vault's content is not listed")
 	}
 }
@@ -288,7 +299,7 @@ func newReadPage() (http.Handler, *fakeDesk) {
 			Seed: 271828,
 		}},
 	}
-	return New(desk, fakeVault{}, password), desk
+	return newAt(desk, fakeVault{}), desk
 }
 
 func TestAReadJobShowsTheErrorRateAndTheSeed(t *testing.T) {
@@ -397,7 +408,7 @@ func TestADiscardJobShowsWhyAndAsksForNoReadSettings(t *testing.T) {
 	page := request(h, http.MethodGet, "/", password, nil).Body.String()
 
 	for _, want := range []string{
-		"Delete a sequence from the vault",
+		"Delete this DNA from the vault",
 		// The reason is text from the platform: shown, and escaped.
 		"The sequence does not match &lt;the file&gt;.",
 		`action="/jobs/` + jobID + `/approve"`,
@@ -433,10 +444,10 @@ func TestAWriteJobOffersPreviewAndPrint(t *testing.T) {
 
 	for _, want := range []string{
 		`action="/jobs/` + jobID + `/preview"`,
-		`>Preview</button>`,
+		`>Preview DNA</button>`,
 		// Print is the approval of a write: same route, another word.
 		`action="/jobs/` + jobID + `/approve"`,
-		`>Print</button>`,
+		`>Print DNA</button>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page does not contain %q", want)
@@ -447,15 +458,15 @@ func TestAWriteJobOffersPreviewAndPrint(t *testing.T) {
 	}
 }
 
-func TestOtherJobsKeepTheApproveButton(t *testing.T) {
+func TestOtherJobsHaveNoPrintButton(t *testing.T) {
 	for _, kind := range []string{"read", "discard"} {
 		h, desk := newPage()
 		desk.waiting[0].Job.Kind = kind
 
 		page := request(h, http.MethodGet, "/", password, nil).Body.String()
 
-		if !strings.Contains(page, `>Approve</button>`) || strings.Contains(page, `>Print</button>`) {
-			t.Errorf("a %s job should show Approve and no Print", kind)
+		if strings.Contains(page, `>Print DNA</button>`) {
+			t.Errorf("a %s job shows a Print button", kind)
 		}
 		if !strings.Contains(page, `action="/jobs/`+jobID+`/preview"`) {
 			t.Errorf("a %s job has no Preview button", kind)
@@ -477,9 +488,9 @@ func TestPreviewOfAJobShowsItsFirstStrands(t *testing.T) {
 	}
 	page := rec.Body.String()
 	for _, want := range []string{
-		`id="preview"`, "strand_000001", "ACGTACGT",
-		"First 2 of 4454 strands",
-		"Not written yet",
+		"Strand 1", "ACGTACGT",
+		"First 2 of 4,454 strands",
+		"not written yet", "Nothing is stored yet",
 		// Text that came from outside is shown as text.
 		"&lt;b&gt;odd&lt;/b&gt;",
 		// The job is still there to be decided.
@@ -510,7 +521,7 @@ func TestPreviewOfAStoredSequenceComesFromTheVault(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	page := rec.Body.String()
-	for _, want := range []string{"In the vault", "First 1 of 12 strands", "ACGTACGT"} {
+	for _, want := range []string{"This DNA is stored in the vault", "First 1 of 12 strands", "ACGTACGT"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page does not contain %q", want)
 		}
@@ -522,7 +533,7 @@ func TestPreviewOfAStoredSequenceComesFromTheVault(t *testing.T) {
 
 func TestTheVaultTableLinksToEachPreview(t *testing.T) {
 	desk := &fakeDesk{rejected: map[string]string{}}
-	h := New(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 1234, StoredAt: time.Now()}}}, password)
+	h := newAt(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 1234, StoredAt: time.Now()}}})
 
 	page := request(h, http.MethodGet, "/", password, nil).Body.String()
 
@@ -576,7 +587,7 @@ func TestAPrintInProgressShowsHowFarItIs(t *testing.T) {
 	page := request(h, http.MethodGet, "/", password, nil).Body.String()
 
 	for _, want := range []string{
-		"Printing strand 1200 of 4454",
+		"Printing strand 1,200 of 4,454",
 		`<progress max="4454" value="1200"`,
 	} {
 		if !strings.Contains(page, want) {
@@ -602,5 +613,219 @@ func TestThePageFollowsAPrintWithoutLeaving(t *testing.T) {
 	}
 	if !strings.Contains(page, `addEventListener("submit"`) {
 		t.Errorf("the script does not take over those forms")
+	}
+}
+
+// ----- the page after the review of December 2026 -----
+
+func decided(ago time.Duration, d station.Decision) station.Decision {
+	d.At = testNow.Add(-ago)
+	d.PackageID = packageID
+	return d
+}
+
+func TestADecisionJustTakenIsConfirmedAtTheTop(t *testing.T) {
+	h, desk := newPage()
+	desk.decisions = []station.Decision{decided(3*time.Second, station.Decision{Kind: "write", Outcome: "done", StrandCount: 9707})}
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if !strings.Contains(page, `role="status"`) || !strings.Contains(page, "Printed. 9,707 strands are now stored as DNA.") {
+		t.Errorf("the page does not confirm the print that just ended")
+	}
+}
+
+func TestAnOlderDecisionIsListedButNoLongerAnnounced(t *testing.T) {
+	h, desk := newPage()
+	desk.decisions = []station.Decision{
+		decided(2*time.Minute, station.Decision{Kind: "read", Outcome: "done", ErrorRate: 0.04}),
+		decided(5*time.Minute, station.Decision{Kind: "write", Outcome: "rejected", Reason: "Not <this> one."}),
+		decided(9*time.Minute, station.Decision{Kind: "discard", Outcome: "done"}),
+	}
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		"Recent decisions",
+		"Read sent to the platform, with 4% errors.",
+		"Rejected: write this DNA sequence.",
+		"Not &lt;this&gt; one.",
+		"Deleted. The DNA is no longer in the vault.",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if strings.Contains(page, `class="done"`) {
+		t.Errorf("a decision taken two minutes ago is still announced at the top")
+	}
+}
+
+func TestASecondClickOnABusyJobIsNotAnError(t *testing.T) {
+	h, desk := newPage()
+	desk.approveErr = station.ErrBusy
+
+	rec := request(h, http.MethodPost, "/jobs/"+jobID+"/approve", password, url.Values{})
+
+	// The first click is being carried out: the second one is answered
+	// like the first, with the way back to the page, and no red message.
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
+		t.Errorf("status %d to %q, want 303 to /", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestRejectingTakesTwoGesturesAndSaysWhoReadsTheReason(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	// The reject form sits in a closed <details>: open it, then send.
+	open := strings.Index(page, "<details")
+	form := strings.Index(page, `action="/jobs/`+jobID+`/reject"`)
+	closing := strings.Index(page[form:], "</details>")
+	if open < 0 || form < open || closing < 0 {
+		t.Fatalf("the reject form is not inside a <details> block")
+	}
+	for _, want := range []string{
+		"Reject…",
+		"Reason (shown to the customer)",
+		">Reject request</button>",
+		"cannot be undone",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if strings.Contains(page, "placeholder=") {
+		t.Errorf("a field is labelled only by a placeholder")
+	}
+}
+
+func TestEachKindOfJobNamesWhatItsButtonDoes(t *testing.T) {
+	for kind, want := range map[string][]string{
+		"write":   {"Write this DNA sequence to the vault", ">Print DNA</button>", ">Preview DNA</button>"},
+		"read":    {"Read this DNA, so the customer can get the file back", ">Read DNA</button>", ">View stored DNA</button>", "Errors in this read (%)", "0 to 10", "Replay options"},
+		"discard": {"Delete this DNA from the vault", ">Delete permanently</button>", ">View stored DNA</button>"},
+	} {
+		h, desk := newPage()
+		desk.waiting[0].Job.Kind = kind
+
+		page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+		for _, text := range want {
+			if !strings.Contains(page, text) {
+				t.Errorf("a %s job does not show %q", kind, text)
+			}
+		}
+		if strings.Contains(page, ">Approve</button>") {
+			t.Errorf("a %s job still has a button called Approve", kind)
+		}
+	}
+}
+
+func TestACardShowsAShortIdAndReadableNumbers(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{
+		// The whole id is there for a tool or a tooltip; the eye gets 8 characters.
+		`data-package="` + packageID + `"`,
+		`title="` + packageID + `"`,
+		">bbbbbbbb…<",
+		"4,454 strands",
+		`<time datetime="2026-12-14T09:00:00Z"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+}
+
+func TestAPreviewOpensInsideTheCardOfItsJob(t *testing.T) {
+	h, desk := newPage()
+	desk.preview = station.Preview{PackageID: packageID, Total: 4454, Strands: []station.Strand{{Title: "strand_000001", Letters: "ACGTACGT"}}}
+
+	page := request(h, http.MethodPost, "/jobs/"+jobID+"/preview", password, url.Values{}).Body.String()
+
+	card := strings.Index(page, `data-job="`+jobID+`"`)
+	slot := strings.Index(page, `data-preview-for="`+jobID+`"`)
+	letters := strings.Index(page, "ACGTACGT")
+	end := strings.Index(page[card:], "</section>") + card
+	if card < 0 || !(card < slot && slot < letters && letters < end) {
+		t.Errorf("the preview is not inside the job's card (card %d, slot %d, letters %d, end %d)", card, slot, letters, end)
+	}
+	if !strings.Contains(page, "Strand 1") || !strings.Contains(page, "Close preview") {
+		t.Errorf("the preview does not name its strand or offer to close")
+	}
+}
+
+func TestTheVaultListCountsInStrandsLikeTheJobs(t *testing.T) {
+	desk := &fakeDesk{rejected: map[string]string{}}
+	h := newAt(desk, fakeVault{items: []vault.Item{{PackageID: packageID, Size: 1320152, Strands: 9707, StoredAt: testNow}}})
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	for _, want := range []string{"Stored as DNA (1)", "9,707 strands", ">View</a>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not contain %q", want)
+		}
+	}
+	if strings.Contains(page, "1320152") {
+		t.Errorf("the vault list still shows a raw number of bytes")
+	}
+}
+
+func TestThePageWorksAndSaysSoWithoutItsScript(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	if !strings.Contains(page, "<noscript>") || !strings.Contains(page, "Reload the page to see new requests.") {
+		t.Errorf("the page does not tell a browser without script how to see new requests")
+	}
+	if !strings.Contains(page, "Paused while you type.") {
+		t.Errorf("the script has no word for the moment it stops refreshing")
+	}
+}
+
+func TestAJobThatJustArrivedIsMarkedNew(t *testing.T) {
+	h, desk := newPage()
+
+	// newPage's job was claimed 30 seconds before testNow: not new any more.
+	if page := request(h, http.MethodGet, "/", password, nil).Body.String(); strings.Contains(page, `class="new"`) {
+		t.Errorf("a job claimed 30 seconds ago is still marked new")
+	}
+
+	desk.waiting[0].Job.ClaimedAt = testNow.Add(-4 * time.Second)
+	if page := request(h, http.MethodGet, "/", password, nil).Body.String(); !strings.Contains(page, `class="new"`) {
+		t.Errorf("a job claimed 4 seconds ago is not marked new")
+	}
+}
+
+func TestARefusedRejectionSaysSoInTheCardAndKeepsItOpen(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodPost, "/jobs/"+jobID+"/reject", password, url.Values{"reason": {"   "}}).Body.String()
+
+	card := strings.Index(page, `data-job="`+jobID+`"`)
+	message := strings.Index(page, "Nothing was rejected. Give a reason (1 to 500 characters).")
+	if card < 0 || message < card {
+		t.Fatalf("the message is not in the job's card")
+	}
+	if !strings.Contains(page[card:message], "<details open") {
+		t.Errorf("the reject block is closed although it holds the message")
+	}
+}
+
+func TestThePageCarriesItsOwnTabIcon(t *testing.T) {
+	h, _ := newPage()
+
+	page := request(h, http.MethodGet, "/", password, nil).Body.String()
+
+	// The icon is written inside the page: nothing is fetched, not even
+	// /favicon.ico, which would be asked without the password.
+	if !strings.Contains(page, `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,`) {
+		t.Errorf("the page has no tab icon of its own")
 	}
 }
