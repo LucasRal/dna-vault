@@ -16,6 +16,16 @@
 # the HTTPS part and forwards here (deploy/nginx-site.conf.template). The
 # password, the headers and the routing by name stay in this file.
 
+# This proxy may itself be behind another one (see above). Requests then
+# arrive from a private address, with headers saying what the browser really
+# used (https, its own address). Believe those headers from private
+# addresses only: a browser on the internet cannot come from one.
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
 # Headers for both sites.
 (safe_headers) {
 	header {
@@ -30,19 +40,31 @@
 	}
 }
 
+# AUTH_MODE=token. The portal has no login: its server adds the one customer
+# token to every request. On a laptop that is fine. On the internet it would
+# let anyone who finds the address store files and see the list. So the
+# proxy asks for a password first. The hash (bcrypt) is in the environment,
+# never the password itself.
+(portal_door_token) {
+	basic_auth {
+		{$PORTAL_USER} {$PORTAL_PASSWORD_HASH}
+	}
+}
+
+# AUTH_MODE=oidc. Users sign in at the identity provider, and the API checks
+# each user's token: that is the door. A second password in front would
+# also break the sign-in, since both use the Authorization header.
+(portal_door_oidc) {
+	header X-Robots-Tag "noindex"
+}
+
 # The customer's portal.
 {$SITE_SCHEME:https://}{$DOMAIN} {
 	import safe_headers
 	encode zstd gzip
 
-	# The portal has no login: its server adds the one customer token to
-	# every request. On a laptop that is fine. On the internet it would let
-	# anyone who finds the address store files and see the list. Until the
-	# portal has real accounts, the proxy asks for a password first. The
-	# hash (bcrypt) is in the environment, never the password itself.
-	basic_auth {
-		{$PORTAL_USER} {$PORTAL_PASSWORD_HASH}
-	}
+	# One of the two snippets above, chosen by AUTH_MODE.
+	import portal_door_{$AUTH_MODE:token}
 
 	reverse_proxy portal:3000
 }
@@ -54,4 +76,16 @@
 {$SITE_SCHEME:https://}{$OPERATOR_DOMAIN} {
 	import safe_headers
 	reverse_proxy lab:8090
+}
+
+# The identity provider, on a name of its own (docker-compose.identity.yml). Everything
+# is forwarded to its proxy, which shares the name between the provider and
+# its sign-in screens. No frame or referrer headers are added here: the
+# provider sets its own, and its console needs them as they are.
+{$SITE_SCHEME:https://}{$AUTH_DOMAIN:auth.invalid} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy zitadel-proxy:80
 }
