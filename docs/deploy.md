@@ -258,3 +258,74 @@ cd ~/dna-vault && sudo ./server-nginx.sh
 
 It writes one site file of its own, checks the whole nginx configuration
 before reloading, and asks for the two certificates.
+
+## The identity provider on the server
+
+Optional. Without it the server runs as described above: nobody signs in,
+and the portal is behind its password.
+
+The provider is a second Compose file, `docker-compose.identity.yml`, read
+together with the first. It is a file and not a profile because every
+secret in it is required, and Compose checks required values even for a
+profile that is switched off. It publishes no port: the stack's one proxy
+forwards a third public name to it.
+
+### 1. Start the provider
+
+Point a third name to the server (a DNS A record), then:
+
+```bash
+AUTH_DOMAIN=<provider name> scripts/deploy.sh <ssh-host>
+```
+
+The first time, the set-up script adds the provider's settings to the
+server's `.env`: the master key (never change it), a one-time password for
+the first administrator, the database passwords, and the portal's session
+secret. It also sets `COMPOSE_FILE` to both files. The vault keeps running
+in token mode.
+
+On a server where nginx owns ports 80 and 443, run
+`cd ~/dna-vault && sudo ./server-nginx.sh` again: it adds a site file and a
+certificate for the new name and leaves the first two alone.
+
+The administrator is `zitadel-admin@zitadel.<provider name>`. Read the
+one-time password on the server:
+
+```bash
+ssh <ssh-host> "grep '^ZITADEL_ADMIN_PASSWORD=' dna-vault/.env"
+```
+
+The provider asks for a new password at the first sign-in.
+
+### 2. Set up the console
+
+At `https://<provider name>/ui/console`: a project, and in it a Web
+application with PKCE, redirect URI `https://<portal name>/auth/callback`,
+post-logout URI `https://<portal name>/`, refresh token enabled, access
+token type JWT, and the user's profile in the ID token. Development mode
+stays off: the addresses are https.
+
+Two decisions belong here, because the site is public:
+
+- **Who may register.** Registration is allowed by default. Switch it off,
+  or limit it, in the console's login settings.
+- **Mail.** A new account confirms its address with a code sent by mail.
+  Until a mail server is configured in the console, nobody can finish
+  registering by themselves.
+
+### 3. Switch sign-in on
+
+```bash
+AUTH_MODE=oidc OIDC_CLIENT_ID=<client id> ZITADEL_PROJECT_ID=<project id> \
+scripts/deploy.sh <ssh-host>
+```
+
+The portal, the API and the proxy read the same `AUTH_MODE`: the portal
+sends users to sign in, the API accepts only their tokens, and the proxy
+stops asking for the portal's password. The set-up script refuses the
+switch, and changes nothing, if an id is missing.
+
+Files stored before the switch belong to the owner `demo` and are not
+shown to signed-in users. `AUTH_MODE=token scripts/deploy.sh <ssh-host>`
+switches back.
+

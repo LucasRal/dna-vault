@@ -61,7 +61,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `make demo-check` | `make demo`, then the browser test against that running stack |
 | `scripts/name-check.sh` | Searches tracked files, git history and built images for the words in `.forbidden-words` (yours, gitignored); `make lint` runs it when that file exists. It never prints the words |
 | `make images IMAGE_PREFIX=...` | Builds the four images for `linux/amd64` and `linux/arm64` and pushes them to the registry (`PUSH=` builds without pushing) |
-| `scripts/deploy.sh <ssh-host>` | Deploys `docker-compose.prod.yml` to one Linux server; `scripts/smoke.sh <url>` checks it from outside. Steps in `docs/deploy.md` |
+| `scripts/deploy.sh <ssh-host>` | Deploys `docker-compose.prod.yml` to one Linux server; `scripts/smoke.sh <url>` checks it from outside. With `AUTH_DOMAIN=<name>` it also runs the identity provider there (`docker-compose.identity.yml`); with `AUTH_MODE=oidc` and the two ids it switches sign-in on. Steps in `docs/deploy.md` |
 | `make auth-up` / `make auth-down` | Starts or stops the identity provider (Compose profile `auth`, four containers of its own) at `http://localhost:8081`; nothing else uses it yet. Notes in `docs/learning/identity-notes.md` |
 | `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker, the lab and the portal (settings from `.env`, see `.env.example`) |
 
