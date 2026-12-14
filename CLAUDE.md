@@ -23,7 +23,12 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
   users sign in at the identity provider (`portal/src/lib/server/auth/`,
   routes under `/auth/`), their tokens stay in an encrypted `HttpOnly`
   cookie, and the route handlers send the user's access token instead of
-  the customer token. The API does not check that token yet.
+  the customer token.
+- `AUTH_MODE` (API) follows the same setting. With `oidc` it checks each
+  user's access token itself (`api/internal/usertoken/`: signature against
+  the provider's public keys, issuer, audience, expiry), refuses the
+  customer token, and the user's id is the owner of their packages: a user
+  sees only their own.
 - The codec is a command-line program (pure computation, no network). A Go
   worker (`api/cmd/worker`, same module as the API) claims jobs from
   PostgreSQL and runs it.

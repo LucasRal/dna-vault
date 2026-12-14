@@ -222,13 +222,13 @@ belongs to the first one's data.
 The portal can now send users to the provider to sign in. It is off by
 default (`AUTH_MODE=token`: everything as before). With `AUTH_MODE=oidc`:
 
-- a browser with no session is sent to `/auth/login`;
+- a browser with no session is sent to `/welcome`, which offers to sign in
+  or to create an account;
 - the portal's routes send the platform's API the **user's own access
   token**, in place of the shared `CUSTOMER_TOKEN`.
 
-The API does not check that token yet (that is the next lesson): today it
-answers 401 to it, so after signing in the list of files shows an error.
-The sign-in itself, the session, the header and the debug page all work.
+The API checks that token itself, and each user has their own list of
+files (see "The API checks the token" below).
 
 ## The flow, in five steps
 
@@ -277,6 +277,33 @@ travel in step 4, from server to server.
 
 Between steps 1 and 3 they wait in a cookie (`dv_login`), encrypted, for
 ten minutes at most.
+
+## Creating an account from the portal
+
+A signed-out visitor lands on `/welcome`, with two buttons: **Sign in** and
+**Create account**. The second goes to `/auth/register`, which is step 1
+again with one more parameter: `prompt=create`. It is a standard OpenID
+Connect parameter that asks the provider for its registration screen
+instead of its sign-in screen.
+
+The form is the provider's, at the provider's address. The portal never
+sees the new password, just as it never sees an existing one. When the
+account exists, the provider sends the browser to the same
+`/auth/callback`, and steps 3 to 5 run unchanged: the new user arrives
+signed in.
+
+A registration form inside the portal would be possible, but the portal's
+server would then receive the password and need an administrator's token
+to create the user. That is a lot of power for a screen the provider
+already has.
+
+Two things to know:
+
+- Whether people may register at all is the provider's decision (its login
+  settings, "registration allowed"), not the portal's.
+- A new account normally confirms its email with a code. The local
+  provider has no mail server, so that code is not delivered. Mark the
+  email as verified in the console, or configure a mail server there.
 
 ## The scopes
 
@@ -385,4 +412,65 @@ issues opaque access tokens unless the application asks for JWT.
 Things to look for: `iss` (the issuer), `aud` (the client for the ID
 token, the project for the access token), `sub` (the user), `exp`, and the
 `nonce` in the ID token.
+
+# The API checks the token
+
+With `AUTH_MODE=oidc` the API no longer accepts the shared
+`CUSTOMER_TOKEN`. Every request to `/packages` must carry a signed-in
+user's access token, and the API checks it **itself**. The portal having
+signed the user in is not enough: anyone can call the API directly.
+
+The code is `api/internal/usertoken/usertoken.go`, standard library only.
+
+## How a signature can be checked without asking the provider
+
+The provider signs each token with a **private key** that never leaves it,
+and publishes the matching **public keys** at an address listed in its
+discovery document (`jwks_uri`). A public key can check a signature; it
+cannot make one. So the API fetches the public keys once, keeps them in
+memory, and checks every token with no network call.
+
+The token's header names the key that signed it (`kid`). The provider
+replaces its keys from time to time, so an unknown `kid` is worth fetching
+the keys again, but at most once a minute: otherwise anyone could make the
+API call the provider at will by inventing key names.
+
+## The five checks
+
+| Check | What it stops |
+| --- | --- |
+| Signed with RS256 by a published key | A token somebody wrote or changed. |
+| `iss` is our provider | A token from another provider. |
+| `aud` contains our project | A real token of our provider, issued for another application. This is what the audience scope in step 1 was for. |
+| `exp` is in the future | A token that was valid once. |
+| `sub` is present | A token that names no user. |
+
+The algorithm is fixed by the API, never read from the token. Two classic
+attacks rely on a verifier that obeys the header: `alg: none` (no
+signature at all), and `alg: HS256` signed with our public key used as a
+shared secret. Both are in the tests.
+
+## Whose files
+
+The user's id is the `sub` claim. It becomes the `owner` of what they
+upload, and every query filters on it, so someone else's file answers 404,
+exactly like a file that does not exist. In token mode the owner is still
+`demo`, so files stored before signing in belong to `demo` and do not show
+for a signed-in user.
+
+## When the provider is down
+
+If the keys cannot be fetched, the API answers 503 `identity_unavailable`,
+not 401: the token may be fine, we could not check it, and the user should
+not be signed out for our outage. Once the keys are in memory, the
+provider being down changes nothing until the API restarts.
+
+## What the API does not do
+
+- It does not ask the provider whether a token was revoked. A token stays
+  valid until it expires, even after sign-out. That is the usual trade for
+  checking locally; shorter tokens make the window smaller.
+- It does not tell an access token from an ID token: with this provider
+  both carry the project in `aud`. Both are held only in the portal's
+  encrypted session.
 
