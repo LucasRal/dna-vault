@@ -18,6 +18,7 @@ import (
 
 	"dna-vault/api/internal/objectstore"
 	"dna-vault/api/internal/store"
+	"dna-vault/api/internal/usertoken"
 )
 
 const testToken = "test-token"
@@ -258,6 +259,106 @@ func (f *fakeStore) GetPackage(_ context.Context, owner, id string) (store.Packa
 		}
 	}
 	return store.Package{}, store.ErrNotFound
+}
+
+// fakeUsers stands in for the check of user tokens: a token is the name of
+// a user, and "provider-down" is the provider not answering.
+type fakeUsers map[string]string
+
+func (f fakeUsers) Verify(_ context.Context, token string) (string, error) {
+	if token == "provider-down" {
+		return "", usertoken.ErrUnavailable
+	}
+	if subject, ok := f[token]; ok {
+		return subject, nil
+	}
+	return "", usertoken.ErrInvalid
+}
+
+// signInServer is testServer when users sign in: two users, each with a token.
+func signInServer() (http.Handler, *fakeStore, *fakeObjects) {
+	st, objects := &fakeStore{}, newFakeObjects()
+	router := NewRouter(Deps{
+		Store: st, Objects: objects,
+		Users:         fakeUsers{"ada-token": "user-ada", "bob-token": "user-bob"},
+		CustomerToken: testToken, LabToken: testLabToken, MaxUploadBytes: 1024,
+	})
+	return router, st, objects
+}
+
+func TestWhenUsersSignInEachSeesOnlyTheirOwnFiles(t *testing.T) {
+	h, st, _ := signInServer()
+	data := []byte("encrypted bytes")
+	rec := upload(h, bytes.NewReader(data), "ada.enc", sha256Hex(data), "ada-token")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	if len(st.created) != 1 || st.created[0].Owner != "user-ada" {
+		t.Fatalf("created = %+v, want one package owned by user-ada", st.created)
+	}
+	var mine struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &mine); err != nil {
+		t.Fatal(err)
+	}
+
+	if list := get(h, "/packages", "ada-token"); !strings.Contains(list.Body.String(), "ada.enc") {
+		t.Errorf("ada's list = %s, want her file", list.Body)
+	}
+	if list := get(h, "/packages", "bob-token"); list.Code != http.StatusOK || strings.Contains(list.Body.String(), "ada.enc") {
+		t.Errorf("bob's list = %d %s, want 200 without ada's file", list.Code, list.Body)
+	}
+	// Knowing the id is not enough: every route answers as if it did not exist.
+	for _, path := range []string{"", "/events", "/design-preview", "/download"} {
+		if rec := get(h, "/packages/"+mine.ID+path, "bob-token"); rec.Code != http.StatusNotFound {
+			t.Errorf("bob on ada's package%s = %d, want 404", path, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/packages/"+mine.ID+"/recovery", nil)
+	req.Header.Set("Authorization", "Bearer bob-token")
+	recovery := httptest.NewRecorder()
+	h.ServeHTTP(recovery, req)
+	if recovery.Code != http.StatusNotFound {
+		t.Errorf("bob asking for ada's file back = %d, want 404", recovery.Code)
+	}
+}
+
+func TestWhenUsersSignInOtherTokensAreRefused(t *testing.T) {
+	h, _, _ := signInServer()
+	// The shared customer token opens nothing any more: otherwise it would
+	// be a way around the sign-in. Nor does the lab's token, or none.
+	for name, token := range map[string]string{"the customer token": testToken, "the lab token": testLabToken, "an unknown token": "nope", "no token": ""} {
+		rec := get(h, "/packages", token)
+		if rec.Code != http.StatusUnauthorized || errorCode(t, rec) != "unauthorized" {
+			t.Errorf("%s: %d %s, want 401 unauthorized", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestWhenTheIdentityProviderIsDownTheAnswerIs503Not401(t *testing.T) {
+	h, _, _ := signInServer()
+	rec := get(h, "/packages", "provider-down")
+	if rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != "identity_unavailable" {
+		t.Errorf("%d %s, want 503 identity_unavailable: the token may be fine, we could not check it", rec.Code, rec.Body)
+	}
+}
+
+func TestWhenUsersSignInTheLabsDoorIsUnchanged(t *testing.T) {
+	h, _, _ := signInServer()
+	post := func(token string) int {
+		req := httptest.NewRequest(http.MethodPost, "/lab/jobs/claim", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := post("ada-token"); code != http.StatusUnauthorized {
+		t.Errorf("a user's token on the lab's door = %d, want 401", code)
+	}
+	if code := post(testLabToken); code == http.StatusUnauthorized {
+		t.Errorf("the lab's token was refused on its own door")
+	}
 }
 
 // testServer builds the real router around the two fakes, with a 1 KB limit.

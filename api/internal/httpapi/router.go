@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"dna-vault/api/internal/store"
+	"dna-vault/api/internal/usertoken"
 )
 
 // PackageStore is what the handlers need from the database.
@@ -48,18 +50,38 @@ type ObjectStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// UserVerifier checks a signed-in user's access token and returns the
+// user's id. The real one is *usertoken.Verifier.
+type UserVerifier interface {
+	Verify(ctx context.Context, token string) (subject string, err error)
+}
+
 // Deps is everything the router needs, handed over by main (or by a test).
 type Deps struct {
-	Store          PackageStore
-	Objects        ObjectStore
+	Store   PackageStore
+	Objects ObjectStore
+	// Users is set when users sign in (AUTH_MODE=oidc). When it is nil, the
+	// customer routes take CustomerToken and every file belongs to "demo".
+	Users          UserVerifier
 	CustomerToken  string
 	LabToken       string
 	MaxUploadBytes int64
 }
 
-// demoOwner is the owner of every package while there is a single fixed token.
-// With real login, it becomes the user id from the token.
+// demoOwner is the owner of every package when nobody signs in: one shared
+// token, one shared list of files. When users sign in, the owner is the
+// user's id from their token (see requireUser and owner).
 const demoOwner = "demo"
+
+// ownerKey is where the middleware leaves the owner for the handlers.
+const ownerKey = "owner"
+
+// owner is whose files this request may touch. Every query of the store
+// takes it, so a user can only ever reach rows that carry their own id:
+// someone else's package answers 404, exactly like one that does not exist.
+func owner(c *gin.Context) string {
+	return c.GetString(ownerKey)
+}
 
 // NewRouter builds the HTTP handler with every route.
 //
@@ -98,8 +120,13 @@ func NewRouter(deps Deps) *gin.Engine {
 	r.GET("/healthz", h.health)
 
 	// A group shares a path prefix and middleware: everything under /packages
-	// requires the customer token.
-	packages := r.Group("/packages", requireToken(deps.CustomerToken))
+	// requires the customer token, or a signed-in user. Never both: with
+	// sign-in on, the shared token would be a way around it.
+	customer := requireToken(deps.CustomerToken, demoOwner)
+	if deps.Users != nil {
+		customer = requireUser(deps.Users)
+	}
+	packages := r.Group("/packages", customer)
 	packages.POST("", h.upload)
 	packages.GET("", h.list)
 	packages.GET("/:id", h.get)
@@ -111,7 +138,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	// The lab's door: another prefix, another token. Every route here is
 	// something the LAB asks for. There is no code anywhere in this module
 	// that opens a connection towards the lab.
-	lab := r.Group("/lab/jobs", requireToken(deps.LabToken))
+	lab := r.Group("/lab/jobs", requireToken(deps.LabToken, ""))
 	lab.POST("/claim", h.labClaim)
 	lab.GET("/:id/design", h.labDesign)
 	lab.PUT("/:id/reads", h.labReads)
@@ -137,12 +164,41 @@ func (h *handlers) health(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
+// requireUser returns a middleware that lets a request through only with
+// the access token of a signed-in user, and notes whose files it may touch.
+//
+// The token is checked here, by this API, on every request: its signature,
+// who issued it, who it is for, and its expiry (package usertoken). The
+// portal having accepted the user is not enough; the API trusts what it
+// verifies itself.
+func requireUser(users UserVerifier) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		given, _ := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+		subject, err := users.Verify(c.Request.Context(), given)
+		switch {
+		case errors.Is(err, usertoken.ErrUnavailable):
+			// We could not check: say so. A 401 would sign the user out
+			// for an outage that is ours.
+			slog.Error("user token not checked", "error", err)
+			writeError(c, http.StatusServiceUnavailable, "identity_unavailable", "Sign-in cannot be checked right now. Try again in a moment.")
+		case err != nil:
+			// The reason goes to our log, never the token itself.
+			slog.Info("user token refused", "reason", err.Error())
+			writeError(c, http.StatusUnauthorized, "unauthorized", "A valid bearer token is required.")
+		default:
+			c.Set(ownerKey, subject)
+			c.Next()
+		}
+	}
+}
+
 // requireToken returns a middleware that lets a request through only with
-// `Authorization: Bearer <token>`.
+// `Authorization: Bearer <token>`, and notes whose files it may touch (the
+// lab's door has no owner).
 //
 // GO: a function that returns a function. The inner one "closes over" token:
 // it keeps using it after requireToken has returned.
-func requireToken(token string) gin.HandlerFunc {
+func requireToken(token, as string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		given, found := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 		// ConstantTimeCompare takes the same time whether the first or the
@@ -152,6 +208,7 @@ func requireToken(token string) gin.HandlerFunc {
 			writeError(c, http.StatusUnauthorized, "unauthorized", "A valid bearer token is required.")
 			return
 		}
+		c.Set(ownerKey, as)
 		c.Next()
 	}
 }

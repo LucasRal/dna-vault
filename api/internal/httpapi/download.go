@@ -45,7 +45,7 @@ func (h *handlers) download(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 
-	file, err := h.deps.Store.RestoredFile(ctx, demoOwner, id)
+	file, err := h.deps.Store.RestoredFile(ctx, owner(c), id)
 	var statusErr *store.PackageStatusError
 	switch {
 	case errors.Is(err, store.ErrNotFound):

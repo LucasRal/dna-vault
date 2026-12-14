@@ -19,6 +19,7 @@ import (
 	"dna-vault/api/internal/httpapi"
 	"dna-vault/api/internal/objectstore"
 	"dna-vault/api/internal/store"
+	"dna-vault/api/internal/usertoken"
 	"dna-vault/api/migrations"
 )
 
@@ -68,11 +69,25 @@ func run() error {
 		return err
 	}
 
+	// When users sign in, their tokens are checked against the provider's
+	// public keys. Nothing is fetched here: the keys are read at the first
+	// token, so the API starts even if the provider is not up yet.
+	var users httpapi.UserVerifier
+	if cfg.AuthMode == "oidc" {
+		users = usertoken.New(usertoken.Settings{
+			Issuer:      cfg.OIDCIssuer,
+			InternalURL: cfg.OIDCInternalURL,
+			Audience:    cfg.OIDCAudience,
+		})
+	}
+	slog.Info("customer routes", "auth_mode", cfg.AuthMode)
+
 	server := &http.Server{
 		Addr: cfg.ListenAddr,
 		Handler: httpapi.NewRouter(httpapi.Deps{
 			Store:          st,
 			Objects:        objects,
+			Users:          users,
 			CustomerToken:  cfg.CustomerToken,
 			LabToken:       cfg.LabToken,
 			MaxUploadBytes: cfg.MaxUploadBytes,

@@ -505,8 +505,13 @@ components:
       type: http
       scheme: bearer
       description: |
-        The customer's access token, from the identity provider. When login is
-        switched off for the demo, a fixed token from the environment.
+        With `AUTH_MODE=oidc`: the signed-in user's access token (a JWT) from
+        the identity provider. The API checks its signature, issuer, audience
+        and expiry, and the user's id (`sub`) is the owner of their packages.
+        If the provider's keys cannot be fetched, the answer is 503
+        `identity_unavailable`, not 401.
+        With `AUTH_MODE=token` (the default): a fixed token from the
+        environment, and one shared list of packages.
     labToken:
       type: http
       scheme: bearer

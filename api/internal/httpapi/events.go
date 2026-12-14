@@ -28,7 +28,7 @@ func (h *handlers) events(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "bad_request", "The package id must be a UUID.")
 		return
 	}
-	events, err := h.deps.Store.PackageEvents(c.Request.Context(), demoOwner, id)
+	events, err := h.deps.Store.PackageEvents(c.Request.Context(), owner(c), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c, http.StatusNotFound, "not_found", "Package not found.")
 		return

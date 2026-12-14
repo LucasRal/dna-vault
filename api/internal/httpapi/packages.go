@@ -118,7 +118,7 @@ func (h *handlers) upload(c *gin.Context) {
 
 	pkg, err := h.deps.Store.CreatePackage(ctx, store.NewPackage{
 		ID:        id,
-		Owner:     demoOwner,
+		Owner:     owner(c),
 		FileName:  fileName,
 		SizeBytes: limited.read,
 		SHA256:    actual,
@@ -144,7 +144,7 @@ func (h *handlers) upload(c *gin.Context) {
 
 // list handles GET /packages.
 func (h *handlers) list(c *gin.Context) {
-	packages, err := h.deps.Store.ListPackages(c.Request.Context(), demoOwner)
+	packages, err := h.deps.Store.ListPackages(c.Request.Context(), owner(c))
 	if err != nil {
 		internalError(c, "list packages", err)
 		return
@@ -166,7 +166,7 @@ func (h *handlers) get(c *gin.Context) {
 		return
 	}
 
-	pkg, err := h.deps.Store.GetPackage(c.Request.Context(), demoOwner, id)
+	pkg, err := h.deps.Store.GetPackage(c.Request.Context(), owner(c), id)
 	// GO (error handling): errors are values, so handling them is ordinary
 	// `if` code. Check the specific cases first, then the general one.
 	if errors.Is(err, store.ErrNotFound) {
@@ -197,7 +197,7 @@ func (h *handlers) designPreview(c *gin.Context) {
 		return
 	}
 
-	pkg, err := h.deps.Store.GetPackage(ctx, demoOwner, id)
+	pkg, err := h.deps.Store.GetPackage(ctx, owner(c), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c, http.StatusNotFound, "not_found", "Package not found.")
 		return
@@ -374,7 +374,7 @@ func (h *handlers) requestRecovery(c *gin.Context) {
 		return
 	}
 
-	recovery, err := h.deps.Store.RequestRecovery(c.Request.Context(), demoOwner, id)
+	recovery, err := h.deps.Store.RequestRecovery(c.Request.Context(), owner(c), id)
 	var statusErr *store.PackageStatusError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
