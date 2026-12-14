@@ -144,6 +144,37 @@ services:
       API_URL: http://api:8080
       # Stays on the portal's server; it is never sent to the browser.
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:-dev-customer-token}
+
+      # How users are known (lesson 7.2). "token": nobody signs in, the
+      # token above is used for everyone, and the settings below are
+      # ignored. "oidc": users sign in at the identity provider (start it
+      # with "make auth-up") and each call carries that user's own token.
+      AUTH_MODE: ${AUTH_MODE:-token}
+      # The provider's PUBLIC address, as the browser sees it. Also the
+      # "iss" the portal expects in every token.
+      OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:${ZITADEL_PORT:-8081}}
+      # How the portal's SERVER reaches the provider. Inside its container,
+      # "localhost" is the container itself, so it uses the proxy's name.
+      OIDC_INTERNAL_URL: ${OIDC_INTERNAL_URL:-http://zitadel-proxy}
+      # The portal's application at the provider (its Client ID), and its
+      # secret if it was created with one. PKCE needs no secret.
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      # The provider's project that stands for the API: the access token
+      # is asked for that audience.
+      ZITADEL_PROJECT_ID: ${ZITADEL_PROJECT_ID:-}
+      # The portal's PUBLIC address: where the provider sends the browser
+      # back. It must be registered at the provider, character for character.
+      PORTAL_URL: ${PORTAL_URL:-http://localhost:${PORTAL_PORT:-3000}}
+      # Encrypts the session cookie. 32 characters or more.
+      SESSION_SECRET: ${SESSION_SECRET:-dev-only-session-secret-of-32-chars-or-more}
+      # "true" switches on /auth/debug (decoded token claims, for learning).
+      AUTH_DEBUG: ${AUTH_DEBUG:-false}
+    networks:
+      # default: to reach the api. identity-door: to reach the provider's
+      # proxy and nothing behind it.
+      - default
+      - identity-door
     ports:
       - "127.0.0.1:${PORTAL_PORT:-3000}:3000"
     depends_on:
@@ -318,7 +349,9 @@ services:
     ports:
       # Published on this machine only, not on the network.
       - "127.0.0.1:${ZITADEL_PORT:-8081}:80"
-    networks: [identity]
+    # identity: to reach the provider and the Login app. identity-door: so
+    # the portal's server can reach this proxy (and only this proxy).
+    networks: [identity, identity-door]
     volumes:
       - ./identity/proxy-routes.yml:/etc/traefik/routes.yml:ro
     depends_on:
@@ -333,10 +366,13 @@ services:
       retries: 10
       start_period: 5s
 
-# The identity provider's own network. The vault's services stay on the
-# default one, and cannot reach the provider's database.
+# identity: the provider's own network. No service of the vault is on it,
+# so none can reach the provider's database or its programs directly.
+# identity-door: holds the provider's proxy and the portal, and nothing
+# else. It is the one way from the vault to the provider.
 networks:
   identity:
+  identity-door:
 
 volumes:
   postgres-data:

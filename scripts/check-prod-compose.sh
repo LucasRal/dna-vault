@@ -58,8 +58,15 @@ for name in ["api", "worker", "lab", "portal"]:
 
 # 4. Same services, and every setting the development file passes is passed.
 check(set(dev) | {"caddy"} == set(prod), f"services differ: dev {sorted(dev)}, prod {sorted(prod)}")
+# The settings of the sign-in (lesson 7.2) mean something only when users
+# sign in. Production says AUTH_MODE: token, so it may leave them out; the
+# day it says anything else, they are required like the rest.
+SIGN_IN_ONLY = {"OIDC_ISSUER", "OIDC_INTERNAL_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET",
+                "ZITADEL_PROJECT_ID", "PORTAL_URL", "SESSION_SECRET", "AUTH_DEBUG"}
 for name in dev:
     missing = set(dev[name].get("environment", {})) - set(prod.get(name, {}).get("environment", {}))
+    if prod.get(name, {}).get("environment", {}).get("AUTH_MODE") == "token":
+        missing -= SIGN_IN_ONLY
     check(not missing, f"{name} lacks settings the development file has: {sorted(missing)}")
 
 # 5. No development secret survives.

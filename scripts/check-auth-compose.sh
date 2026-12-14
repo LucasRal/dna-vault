@@ -9,7 +9,9 @@
 #   2. With it, four services are added, and only the proxy has a door on
 #      this machine: port 8081, on the loopback address.
 #   3. The provider's database is its own: its own service and its own
-#      volume, on a network our services are not on.
+#      volume, on a network our services are not on. The portal can reach
+#      the provider's proxy (network identity-door) and nothing behind it.
+#   6. Users do not sign in unless asked: AUTH_MODE defaults to "token".
 #   4. Every image is pinned to a version.
 #   5. The default master key is exactly 32 characters (the provider refuses
 #      to start with any other length).
@@ -59,13 +61,24 @@ for name in auth:
         if "docker.sock" in str(volume.get("source", "")):
             fail("the proxy mounts the Docker socket")
 
-# Its own network: none of ours is on it, and the provider is on no other.
+# Its own network: none of ours is on it. The one way in is the proxy,
+# which shares the network identity-door with the portal.
+want = {name: {"identity"} for name in auth}
+want["zitadel-proxy"] = {"identity", "identity-door"}
 for name, s in services.items():
     nets = set(s.get("networks", {}))
-    if name in auth and nets != {"identity"}:
-        fail(f"{name} must be on the identity network only, got {sorted(nets)}")
+    if name in auth and nets != want[name]:
+        fail(f"{name} must be on {sorted(want[name])}, got {sorted(nets)}")
     if name not in auth and "identity" in nets:
         fail(f"{name} is on the identity network")
+    if "identity-door" in nets and name not in ("zitadel-proxy", "portal"):
+        fail(f"{name} is on the identity-door network; only the proxy and the portal may")
+
+portal = services["portal"]["environment"]
+if portal.get("AUTH_MODE") != "token":
+    fail(f"AUTH_MODE must default to token, got {portal.get('AUTH_MODE')!r}")
+if len(portal.get("SESSION_SECRET", "")) < 32:
+    fail("the default session secret is shorter than 32 characters")
 
 # Its own database volume.
 mounts = {v.get("source") for v in services["zitadel-postgres"].get("volumes", [])}
@@ -79,4 +92,4 @@ if len(key) != 32:
 if len(services["zitadel-login"]["environment"].get("ZITADEL_SESSION_COOKIE_SECRET", "")) < 32:
     fail("the default cookie secret is shorter than 32 characters")
 PY
-echo "docker-compose.yml: profile auth is separate, pinned, and opens only 127.0.0.1:8081"
+echo "docker-compose.yml: profile auth is separate, pinned, and opens only 127.0.0.1:8081; AUTH_MODE defaults to token"

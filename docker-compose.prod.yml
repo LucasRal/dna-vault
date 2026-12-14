@@ -228,6 +228,10 @@ services:
     environment:
       API_URL: http://api:8080
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN}
+      # Nobody signs in on the server yet: the proxy's password is the
+      # door. Written out, not read from .env, so that sign-in cannot be
+      # switched on here by accident before it is deployed on purpose.
+      AUTH_MODE: token
     networks: [app, edge]
     depends_on:
       api:
