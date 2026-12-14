@@ -188,7 +188,7 @@ job_of() {
     # Join the page into one line, keep what follows the package id, and take
     # the first approve form after it.
     curl -sS --user "$OPERATOR" "$LAB/" | tr -d '\n' \
-        | grep -o "<code>$1</code>.*" | grep -o '/jobs/[0-9a-f-]*/approve' | head -1 | cut -d/ -f3
+        | grep -o "data-package=\"$1\".*" | grep -o '/jobs/[0-9a-f-]*/approve' | head -1 | cut -d/ -f3
 }
 wait_for_job() {
     local job=""
@@ -219,7 +219,7 @@ STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --user "$OPERATOR" "$LAB/jobs/
 [ "$STATUS" = 405 ] || fail "a GET of the job preview answered $STATUS, want 405"
 STATUS="$(curl -sS -o "$WORK/preview.html" -w '%{http_code}' --user "$OPERATOR" -X POST "$LAB/jobs/$JOB/preview")"
 [ "$STATUS" = 200 ] || fail "the preview answered $STATUS, want 200: $(cat "$WORK/preview.html")"
-grep -q 'Not written yet' "$WORK/preview.html" || fail "the preview does not say the design is not written yet"
+grep -q 'not written yet' "$WORK/preview.html" || fail "the preview does not say the design is not written yet"
 grep -q "<code>$(sed -n 2p "$WORK/design.fasta")</code>" "$WORK/preview.html" || fail "the preview does not show the first strand of the design"
 docker compose exec -T lab test ! -e "/vault/$ID.fasta" || fail "a preview wrote to the vault"
 grep -q '"status":"awaiting_write"' <(curl -sS -H "$AUTH" "$API/packages/$ID") || fail "a preview moved the package"
@@ -245,7 +245,7 @@ VAULT_SHA="$(docker compose exec -T lab sha256sum "/vault/$ID.fasta" | cut -d' '
     || fail "the two fetches (preview, print), the read-back and the write are not in the audit trail"
 # The stored sequence can be looked at too, straight from the vault.
 curl -sS --user "$OPERATOR" "$LAB/vault/$ID" > "$WORK/stored.html"
-grep -q 'In the vault' "$WORK/stored.html" && grep -q "<code>$(sed -n 2p "$WORK/design.fasta")</code>" "$WORK/stored.html" \
+grep -q 'This DNA is stored in the vault' "$WORK/stored.html" && grep -q "<code>$(sed -n 2p "$WORK/design.fasta")</code>" "$WORK/stored.html" \
     || fail "the preview of the stored sequence does not show its first strand"
 [ "$(psql_count "SELECT count(*) FROM audit_events WHERE package_id = '$ID' AND action = 'design.fetched'")" = 2 ] \
     || fail "the preview of a stored sequence asked the platform for the design"
@@ -580,7 +580,7 @@ DISCARD="$(wait_for_job "$ID3")"
 [ -n "$DISCARD" ] || fail "the discard job never appeared on the operator page"
 [ "$DISCARD" != "$JOB3" ] || fail "the operator page still shows the write job"
 curl -sS --user "$OPERATOR" "$LAB/" > "$WORK/operator.html"
-grep -q 'Delete a sequence from the vault' "$WORK/operator.html" || fail "the operator page does not say this job deletes"
+grep -q 'Delete this DNA from the vault' "$WORK/operator.html" || fail "the operator page does not say this job deletes"
 grep -q 'does not match the file' "$WORK/operator.html" || fail "the operator page does not show why"
 sleep 3   # several polls go by, and nobody approves
 docker compose exec -T lab test -f "/vault/$ID3.fasta" || fail "the sequence was deleted before any approval"
