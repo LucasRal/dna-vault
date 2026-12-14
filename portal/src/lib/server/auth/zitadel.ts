@@ -85,7 +85,7 @@ export function zitadel(settings: OidcSettings): Provider {
   };
 
   return {
-    async authorizationUrl({ state, nonce, challenge, redirectUri, scope }) {
+    async authorizationUrl({ state, nonce, challenge, redirectUri, scope, prompt }) {
       return client.buildAuthorizationUrl(await configuration(), {
         redirect_uri: redirectUri,
         scope,
@@ -93,6 +93,7 @@ export function zitadel(settings: OidcSettings): Provider {
         nonce,
         code_challenge: challenge,
         code_challenge_method: "S256",
+        ...(prompt ? { prompt } : {}),
       });
     },
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { callback, debug, login, logout, me } from "./handlers";
+import { callback, debug, login, logout, me, register } from "./handlers";
 import { open, readCookie, SESSION_COOKIE, TRANSACTION_COOKIE, type LoginTransaction, type Session } from "./session";
 import { cookieHeader, fakeProvider, RAW_TOKENS, SECRET, setCookies, SETTINGS, TOKENS, visible } from "./testing";
 
@@ -82,6 +82,40 @@ describe("/auth/login", () => {
       const outside = await started(deps(), `?return_to=${encodeURIComponent(bad)}`);
       expect(outside.transaction.returnTo, bad).toBe("/");
     }
+  });
+});
+
+describe("/auth/register", () => {
+  it("is the same flow, asking the provider for its registration screen", async () => {
+    const d = deps();
+    const response = await register(get("http://localhost:3300/auth/register?return_to=%2Fpackages%2Fabc"), d);
+    const to = new URL(response.headers.get("Location")!);
+
+    expect(response.status).toBe(303);
+    expect(to.searchParams.get("prompt")).toBe("create");
+    // Everything a sign-in has: the same checks apply when the new user comes back.
+    for (const name of ["state", "nonce", "code_challenge", "redirect_uri", "scope"]) expect(to.searchParams.get(name), name).toBeTruthy();
+    const transaction = await open<LoginTransaction>(readCookie(get("http://x/", cookieHeader(response)), TRANSACTION_COOKIE)!, SECRET);
+    expect(transaction!.state).toBe(to.searchParams.get("state"));
+    expect(transaction!.returnTo).toBe("/packages/abc");
+    for (const line of setCookies(response)) expect(line).toMatch(/;\s*HttpOnly/i);
+  });
+
+  it("a plain sign-in does not ask for it", async () => {
+    const { to } = await started();
+    expect(to.searchParams.has("prompt")).toBe(false);
+  });
+
+  it("ends in the same callback, and a session", async () => {
+    const d = deps();
+    const start = await register(get("http://localhost:3300/auth/register"), d);
+    const cookie = cookieHeader(start);
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+
+    const back = await callback(get(`http://localhost:3300/auth/callback?code=CODE&state=${state}`, cookie), d);
+
+    expect(back.status).toBe(303);
+    expect(readCookie(get("http://x/", cookieHeader(start, back)), SESSION_COOKIE)).not.toBeNull();
   });
 });
 

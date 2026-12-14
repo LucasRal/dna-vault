@@ -5,7 +5,7 @@
 //
 //   1. LOGIN      The portal sends the browser to the provider, with three
 //                 random values it will check later (state, nonce, and the
-//                 hash of a PKCE verifier).                        login()
+//                 hash of a PKCE verifier).            login(), register()
 //   2. SIGN-IN    The user signs in at the provider. The portal takes no
 //                 part in this step: not its page, not its server.
 //   3. CALLBACK   The provider sends the browser back to the portal with a
@@ -77,7 +77,25 @@ const sameText = (a: string, b: string): boolean => {
 /**
  * STEP 1. GET /auth/login: send the browser to the provider.
  */
-export async function login(request: Request, auth: Auth): Promise<Response> {
+export function login(request: Request, auth: Auth): Promise<Response> {
+  return start(request, auth);
+}
+
+/**
+ * GET /auth/register: the same step 1, with one more word for the provider.
+ *
+ * "prompt=create" is a standard OpenID Connect parameter: open the screen
+ * that creates an account, not the one that signs in. The form is the
+ * provider's, on the provider's address: the portal never sees the new
+ * password, exactly as it never sees an existing one. When the account is
+ * made, the provider sends the browser to the same /auth/callback, and
+ * steps 3 to 5 run unchanged: the new user arrives signed in.
+ */
+export function register(request: Request, auth: Auth): Promise<Response> {
+  return start(request, auth, "create");
+}
+
+async function start(request: Request, auth: Auth, prompt?: string): Promise<Response> {
   const { settings, provider } = auth;
 
   // Three values, new at every sign-in, each closing one door:
@@ -109,7 +127,7 @@ export async function login(request: Request, auth: Auth): Promise<Response> {
     `urn:zitadel:iam:org:project:id:${settings.projectId}:aud`,
   ].join(" ");
 
-  const to = await provider.authorizationUrl({ state, nonce, challenge, scope, redirectUri: `${settings.portalUrl}/auth/callback` });
+  const to = await provider.authorizationUrl({ state, nonce, challenge, scope, prompt, redirectUri: `${settings.portalUrl}/auth/callback` });
 
   // The three values must be found again in step 3, by this browser only.
   // They travel in an encrypted cookie that lasts ten minutes.

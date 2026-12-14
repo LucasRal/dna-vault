@@ -15,7 +15,15 @@ export type Tokens = {
 
 export interface Provider {
   /** The address to send the browser to, so the user can sign in. */
-  authorizationUrl(params: { state: string; nonce: string; challenge: string; redirectUri: string; scope: string }): Promise<URL>;
+  authorizationUrl(params: {
+    state: string;
+    nonce: string;
+    challenge: string;
+    redirectUri: string;
+    scope: string;
+    /** "create": open the registration screen instead of the sign-in one. */
+    prompt?: string;
+  }): Promise<URL>;
   /** Swaps the code the browser came back with for tokens. */
   exchange(params: { callbackUrl: URL; state: string; nonce: string; verifier: string }): Promise<Tokens>;
   /** Swaps a refresh token for a new access token. */
