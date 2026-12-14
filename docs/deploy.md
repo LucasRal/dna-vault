@@ -213,3 +213,48 @@ It is a demo on one server. Known limits, on purpose:
 - **Certificates need the public internet.** The issuer limits how many
   certificates one name gets per week; do not delete the `caddy-data` volume
   between deploys.
+
+## A server that already has a proxy
+
+The steps above assume the stack's own proxy can take ports 80 and 443. On a
+server where another program already serves other sites on them (nginx, for
+example), the stack's proxy moves behind it:
+
+| Setting | Value | Effect |
+| --- | --- | --- |
+| `BIND_PREFIX` | `127.0.0.1:` (with the colon) | The proxy's ports are published on the loopback address only |
+| `HTTP_PORT` | a free port, for example `3600` | Where the other proxy forwards to |
+| `HTTPS_PORT` | another free port | Published but unused in this mode |
+| `SITE_SCHEME` | `http://` | The stack's proxy answers plain HTTP and asks for no certificate |
+
+The other proxy holds the certificates and forwards both names, with the
+`Host` header unchanged. The portal's password, the headers and the routing
+by name stay in the stack's proxy.
+
+Without a registry, the images can be built on the developer's machine for
+the server's processor and sent over SSH:
+
+```bash
+make images PUSH=--load PLATFORMS=linux/amd64 IMAGE_PREFIX=local/dna-vault
+TAG=$(git rev-parse --short HEAD)
+docker save local/dna-vault-{api,worker,lab,portal}:$TAG | gzip | ssh <ssh-host> 'gunzip | docker load'
+```
+
+First deploy:
+
+```bash
+DOMAIN=<portal name> OPERATOR_DOMAIN=<operator name> \
+IMAGE_PREFIX=local/dna-vault DEPLOY_SKIP_PULL=1 \
+BIND_PREFIX=127.0.0.1: HTTP_PORT=3600 HTTPS_PORT=3601 SITE_SCHEME=http:// \
+scripts/deploy.sh <ssh-host>
+```
+
+Then, once both names point to the server, on the server (nginx with
+certbot):
+
+```bash
+cd ~/dna-vault && sudo ./server-nginx.sh
+```
+
+It writes one site file of its own, checks the whole nginx configuration
+before reloading, and asks for the two certificates.
