@@ -177,3 +177,49 @@ func TestLoadNeedsALabTokenOfItsOwn(t *testing.T) {
 		t.Errorf("LAB_TOKEN equal to CUSTOMER_TOKEN: err = %v, want a refusal", err)
 	}
 }
+
+func TestNobodySignsInByDefault(t *testing.T) {
+	cfg, err := Load(lookup(fullEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthMode != "token" {
+		t.Errorf("AuthMode = %q, want token by default", cfg.AuthMode)
+	}
+}
+
+func TestSignInModeReadsWhereTheProviderIsAndWhoTheTokensAreFor(t *testing.T) {
+	env := fullEnv()
+	env["AUTH_MODE"] = "oidc"
+	env["OIDC_ISSUER"] = "http://localhost:8081/"
+	env["OIDC_INTERNAL_URL"] = "http://zitadel-proxy"
+	env["ZITADEL_PROJECT_ID"] = "403932236300156931"
+
+	cfg, err := Load(lookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The issuer is compared character for character with the token's "iss",
+	// which has no slash at the end.
+	if cfg.AuthMode != "oidc" || cfg.OIDCIssuer != "http://localhost:8081" ||
+		cfg.OIDCInternalURL != "http://zitadel-proxy" || cfg.OIDCAudience != "403932236300156931" {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestSignInModeNamesWhatIsMissing(t *testing.T) {
+	env := fullEnv()
+	env["AUTH_MODE"] = "oidc"
+	_, err := Load(lookup(env))
+	if err == nil || !strings.Contains(err.Error(), "OIDC_ISSUER") || !strings.Contains(err.Error(), "ZITADEL_PROJECT_ID") {
+		t.Errorf("error = %v, want it to name OIDC_ISSUER and ZITADEL_PROJECT_ID", err)
+	}
+}
+
+func TestAnUnknownAuthModeIsRefused(t *testing.T) {
+	env := fullEnv()
+	env["AUTH_MODE"] = "oidc " + "typo"
+	if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "AUTH_MODE") {
+		t.Errorf("error = %v, want a refusal naming AUTH_MODE: a typo must not fall back to the shared token", err)
+	}
+}

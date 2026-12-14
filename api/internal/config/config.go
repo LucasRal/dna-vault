@@ -26,6 +26,15 @@ type Config struct {
 	CustomerToken  string // the bearer token of the demo customer
 	LabToken       string // the bearer token the lab presents on /lab endpoints
 	MaxUploadBytes int64  // uploads larger than this are refused
+
+	// Who may use the customer routes.
+	//   "token"  whoever presents CUSTOMER_TOKEN; every file belongs to "demo".
+	//   "oidc"   signed-in users: each request carries the user's own access
+	//            token, checked here, and each user has their own files.
+	AuthMode        string
+	OIDCIssuer      string // the provider's public address, as written in tokens
+	OIDCInternalURL string // where the API reaches the provider, if different
+	OIDCAudience    string // the project's id: tokens must be issued for it
 }
 
 // Load builds a Config from a function that returns the value of a variable
@@ -52,6 +61,18 @@ func Load(getenv func(string) string) (Config, error) {
 		// lab here or anywhere else in this module (rule 2): the platform
 		// cannot call what it cannot find. See rule2_test.go.
 		LabToken: getenv("LAB_TOKEN"),
+
+		AuthMode: valueOr(getenv("AUTH_MODE"), "token"),
+		// No slash at the end: the issuer is compared with the token's "iss"
+		// character for character.
+		OIDCIssuer:      strings.TrimRight(getenv("OIDC_ISSUER"), "/"),
+		OIDCInternalURL: strings.TrimRight(getenv("OIDC_INTERNAL_URL"), "/"),
+		OIDCAudience:    getenv("ZITADEL_PROJECT_ID"),
+	}
+	// A typo must stop the start-up. Falling back to "token" would quietly
+	// open the routes to the shared token when sign-in was wanted.
+	if cfg.AuthMode != "token" && cfg.AuthMode != "oidc" {
+		return Config{}, fmt.Errorf("AUTH_MODE must be token or oidc, got %q", cfg.AuthMode)
 	}
 
 	// Collect every missing setting, so one run reports them all.
@@ -63,6 +84,12 @@ func Load(getenv func(string) string) (Config, error) {
 		{"S3_SECRET_KEY", cfg.S3SecretKey},
 		{"CUSTOMER_TOKEN", cfg.CustomerToken},
 		{"LAB_TOKEN", cfg.LabToken},
+	}
+	if cfg.AuthMode == "oidc" {
+		required = append(required,
+			struct{ name, value string }{"OIDC_ISSUER", cfg.OIDCIssuer},
+			struct{ name, value string }{"ZITADEL_PROJECT_ID", cfg.OIDCAudience},
+		)
 	}
 	var missing []string
 	for _, setting := range required {
