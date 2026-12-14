@@ -45,13 +45,14 @@ ssh -o BatchMode=yes "$HOST" 'docker --version && docker compose version' \
 
 echo "== Copy the files to ~/$DIR"
 ssh -o BatchMode=yes "$HOST" "mkdir -p '$DIR'"
-scp -q -o BatchMode=yes docker-compose.prod.yml deploy/Caddyfile deploy/server-setup.sh "$HOST:$DIR/"
+scp -q -o BatchMode=yes docker-compose.prod.yml deploy/Caddyfile deploy/server-setup.sh \
+    deploy/nginx-site.conf.template deploy/server-nginx.sh "$HOST:$DIR/"
 
 echo "== Set up and start"
 # Only names and the tag travel in this command. The secrets are generated
 # on the server and stay there. %q quotes each value for the remote shell.
 REMOTE_ENV="IMAGE_TAG=$(printf %q "$IMAGE_TAG")"
-for name in DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX DEPLOY_SKIP_PULL; do
+for name in DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX DEPLOY_SKIP_PULL BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME; do
     if [ -n "${!name:-}" ]; then
         REMOTE_ENV="$REMOTE_ENV $name=$(printf %q "${!name}")"
     fi

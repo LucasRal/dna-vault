@@ -29,6 +29,9 @@
 #                             three files of 10 MB per container.
 #   no-new-privileges         a program in the container can never gain more
 #                             rights than it started with.
+# Each service also has a mem_limit: on a small or shared server, a service
+# that grows without bound takes the others down with it. A service that
+# reaches its limit is stopped and restarted alone.
 x-common: &common
   restart: unless-stopped
   logging:
@@ -49,14 +52,19 @@ services:
   # it, and redirects http:// to https://. Its routes are in deploy/Caddyfile.
   caddy:
     <<: *common
+    mem_limit: 128m
     image: caddy:2.11-alpine
     ports:
       # Published on every address of the server: this is the public door.
-      - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
+      # BIND_PREFIX=127.0.0.1: (with the colon) publishes on the loopback
+      # address only, for a server where another proxy is the public door
+      # and forwards here (see deploy/Caddyfile).
+      - "${BIND_PREFIX:-}${HTTP_PORT:-80}:80"
+      - "${BIND_PREFIX:-}${HTTPS_PORT:-443}:443"
       # HTTP/3 runs over UDP on the same port number.
-      - "${HTTPS_PORT:-443}:443/udp"
+      - "${BIND_PREFIX:-}${HTTPS_PORT:-443}:443/udp"
     environment:
+      SITE_SCHEME: ${SITE_SCHEME:-https://}
       DOMAIN: ${DOMAIN:?set DOMAIN, the public name of the portal}
       OPERATOR_DOMAIN: ${OPERATOR_DOMAIN:?set OPERATOR_DOMAIN, the public name of the operator page}
       # PRODUCTION (7): see deploy/Caddyfile.
@@ -85,6 +93,7 @@ services:
 
   postgres:
     <<: *common
+    mem_limit: 512m
     image: postgres:18-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-dnavault}
@@ -108,6 +117,7 @@ services:
 
   objectstore:
     <<: *common
+    mem_limit: 768m
     image: chrislusf/seaweedfs:4.57
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY}
@@ -124,6 +134,7 @@ services:
 
   api:
     <<: *common
+    mem_limit: 256m
     # PRODUCTION (1): `image:` where the development file has `build:`. The
     # server downloads what `make images` pushed. It needs no source code
     # and no compiler, and it runs exactly the bytes that were tested.
@@ -158,6 +169,7 @@ services:
 
   worker:
     <<: *common
+    mem_limit: 512m
     image: ${IMAGE_PREFIX}-worker:${IMAGE_TAG}
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-dnavault}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-dnavault}?sslmode=disable
@@ -185,6 +197,7 @@ services:
   # to the object store.
   lab:
     <<: *common
+    mem_limit: 256m
     image: ${IMAGE_PREFIX}-lab:${IMAGE_TAG}
     environment:
       API_URL: http://api:8080
@@ -210,6 +223,7 @@ services:
 
   portal:
     <<: *common
+    mem_limit: 512m
     image: ${IMAGE_PREFIX}-portal:${IMAGE_TAG}
     environment:
       API_URL: http://api:8080

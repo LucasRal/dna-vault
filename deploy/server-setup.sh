@@ -63,6 +63,13 @@ S3_SECRET_KEY=$(secret)
 CUSTOMER_TOKEN=$(secret)
 LAB_TOKEN=$(secret)
 ENV
+        # Only for a server where another proxy owns ports 80 and 443
+        # (docs/deploy.md): where this stack's proxy listens instead.
+        for name in BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME; do
+            if [ -n "${!name:-}" ]; then
+                printf '%s=%s\n' "$name" "${!name}" >> .env
+            fi
+        done
     )
 else
     echo "== Keeping the existing .env (secrets unchanged)"
@@ -78,7 +85,8 @@ fi
 
 # From here on, Compose reads .env by itself. Unset what this script was
 # given, so the file is the single source of every value.
-unset DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX IMAGE_TAG
+# From here on, Compose must read these from .env, not from this shell.
+unset DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX IMAGE_TAG BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME
 
 echo "== Running $(grep '^IMAGE_PREFIX=' .env | cut -d= -f2-) at tag $(grep '^IMAGE_TAG=' .env | cut -d= -f2-)"
 

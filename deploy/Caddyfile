@@ -6,7 +6,15 @@
 # server (a DNS A record) and ports 80 and 443 must be open: the issuer
 # checks that whoever asks for a certificate really controls the name.
 #
-# {$NAME} is replaced by the environment variable NAME when Caddy starts.
+# {$NAME} is replaced by the environment variable NAME when Caddy starts;
+# {$NAME:fallback} uses the fallback when the variable is not set.
+#
+# BEHIND ANOTHER PROXY. On a server where another program already owns ports
+# 80 and 443 (nginx serving other sites, for example), this proxy cannot get
+# certificates itself. SITE_SCHEME=http:// then makes it answer plain HTTP,
+# on a port published on the loopback address only, and the other proxy does
+# the HTTPS part and forwards here (deploy/nginx-site.conf.template). The
+# password, the headers and the routing by name stay in this file.
 
 # Headers for both sites.
 (safe_headers) {
@@ -23,7 +31,7 @@
 }
 
 # The customer's portal.
-{$DOMAIN} {
+{$SITE_SCHEME:https://}{$DOMAIN} {
 	import safe_headers
 	encode zstd gzip
 
@@ -43,7 +51,7 @@
 # (OPERATOR_PASSWORD, checked by the lab itself), and its own origin: the
 # browser treats it as a different site from the portal, so a script on one
 # cannot act on the other.
-{$OPERATOR_DOMAIN} {
+{$SITE_SCHEME:https://}{$OPERATOR_DOMAIN} {
 	import safe_headers
 	reverse_proxy lab:8090
 }
