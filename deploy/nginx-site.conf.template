@@ -1,0 +1,31 @@
+# nginx site for a server where nginx already owns ports 80 and 443.
+#
+# nginx is the public door: it holds the certificates (certbot adds the 443
+# blocks and the http -> https redirect to this file) and forwards both names
+# to the stack's own proxy, which listens on the loopback address only. That
+# proxy still asks for the portal's password and routes by name, so the Host
+# header must reach it unchanged.
+#
+# Rendered by deploy/server-nginx.sh: ${DOMAIN}, ${OPERATOR_DOMAIN} and
+# ${PROXY_PORT} are replaced; nginx's own $variables are left alone.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN} ${OPERATOR_DOMAIN};
+
+    # Above the largest upload the API accepts (MAX_UPLOAD_MB, 5 by default),
+    # so that the API's own clear refusal is what a customer sees.
+    client_max_body_size 8m;
+
+    location / {
+        proxy_pass http://127.0.0.1:${PROXY_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # A simulated print holds its request open for up to a minute.
+        proxy_read_timeout 200s;
+    }
+}
