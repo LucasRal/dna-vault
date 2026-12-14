@@ -1,15 +1,13 @@
 // Runs on the server before a page is served (Next.js calls this file the
-// proxy). It has one job: when users sign in (AUTH_MODE=oidc), a browser
-// with no session is sent to /auth/login before it sees any page.
-//
-// In token mode it lets everything through: nothing changes.
+// proxy). It asks one question: must this browser go somewhere else first?
+// The answer is in lib/server/auth/guard.ts, where it is tested.
 //
 // It only looks at pages. The portal's own routes under /api answer 401 by
 // themselves (lib/server/platform.ts), and the routes under /auth are how
 // one signs in, so they must stay reachable signed out.
 import { NextResponse, type NextRequest } from "next/server";
 
-import { readSession } from "@/lib/server/auth/session";
+import { guard } from "@/lib/server/auth/guard";
 import { settings } from "@/lib/server/auth/settings";
 
 export async function proxy(request: NextRequest) {
@@ -21,16 +19,17 @@ export async function proxy(request: NextRequest) {
     // (500 "not configured"), which is more useful than a redirect loop.
     return NextResponse.next();
   }
-  if (current.mode === "token") return NextResponse.next();
-
-  // "Is there a session?" means: is there a cookie that opens with our key.
-  // Whether its access token is still valid is checked when it is used.
-  if (await readSession(request, current)) return NextResponse.next();
-
-  const wanted = request.nextUrl.pathname + request.nextUrl.search;
-  // Built from PORTAL_URL: behind Docker, request.url may show an internal
-  // host name that the browser could not follow.
-  return NextResponse.redirect(`${current.portalUrl}/auth/login?return_to=${encodeURIComponent(wanted)}`, 303);
+  const to = await guard(request, current);
+  if (to === null) return NextResponse.next();
+  // The framework wants a full address here, and request.url cannot give
+  // it: behind Docker it may show an internal host name. In oidc mode the
+  // portal's public address is a setting. In token mode there is none, so
+  // it is rebuilt from the Host header, which is what the browser typed.
+  const base =
+    current.mode === "oidc"
+      ? current.portalUrl
+      : `${request.headers.get("x-forwarded-proto") ?? "http"}://${request.headers.get("host") ?? request.nextUrl.host}`;
+  return NextResponse.redirect(`${base}${to}`, 303);
 }
 
 export const config = {
