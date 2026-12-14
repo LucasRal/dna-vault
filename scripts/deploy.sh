@@ -19,6 +19,9 @@
 #   IMAGE_PREFIX=ghcr.io/<owner>/dna-vault scripts/deploy.sh <ssh-host>
 # Later deploys (the server remembers the rest in its .env):
 #   scripts/deploy.sh <ssh-host>
+# Add the identity provider (once), then switch sign-in on:
+#   AUTH_DOMAIN=auth.example.org scripts/deploy.sh <ssh-host>
+#   AUTH_MODE=oidc OIDC_CLIENT_ID=... ZITADEL_PROJECT_ID=... scripts/deploy.sh <ssh-host>
 #
 # IMAGE_TAG defaults to the current git commit, the same default as
 # `make images`: build and push first, then deploy the same commit.
@@ -45,14 +48,17 @@ ssh -o BatchMode=yes "$HOST" 'docker --version && docker compose version' \
 
 echo "== Copy the files to ~/$DIR"
 ssh -o BatchMode=yes "$HOST" "mkdir -p '$DIR'"
-scp -q -o BatchMode=yes docker-compose.prod.yml deploy/Caddyfile deploy/server-setup.sh \
-    deploy/nginx-site.conf.template deploy/server-nginx.sh "$HOST:$DIR/"
+scp -q -o BatchMode=yes docker-compose.prod.yml docker-compose.identity.yml deploy/Caddyfile deploy/server-setup.sh \
+    deploy/nginx-site.conf.template deploy/nginx-auth-site.conf.template deploy/server-nginx.sh "$HOST:$DIR/"
+# The identity provider's own routes: the same file as in development.
+scp -q -o BatchMode=yes identity/proxy-routes.yml "$HOST:$DIR/proxy-routes.yml"
 
 echo "== Set up and start"
 # Only names and the tag travel in this command. The secrets are generated
 # on the server and stay there. %q quotes each value for the remote shell.
 REMOTE_ENV="IMAGE_TAG=$(printf %q "$IMAGE_TAG")"
-for name in DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX DEPLOY_SKIP_PULL BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME; do
+for name in DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX DEPLOY_SKIP_PULL BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME \
+    AUTH_DOMAIN AUTH_MODE OIDC_CLIENT_ID ZITADEL_PROJECT_ID; do
     if [ -n "${!name:-}" ]; then
         REMOTE_ENV="$REMOTE_ENV $name=$(printf %q "${!name}")"
     fi

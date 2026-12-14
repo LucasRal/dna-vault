@@ -3,11 +3,15 @@
 # and starts it; you do not normally run it by hand.
 #
 #   1. Writes .env with random secrets, if there is no .env yet.
-#   2. Pulls the images.
-#   3. Starts the stack and waits until every service is healthy.
+#   2. Given AUTH_DOMAIN: adds the identity provider's settings and secrets
+#      to .env, once, and makes Compose read its file too.
+#   3. Pulls the images.
+#   4. Starts the stack and waits until every service is healthy.
 #
 # Settings come from the environment: DOMAIN, OPERATOR_DOMAIN, IMAGE_PREFIX
 # and IMAGE_TAG are needed the first time; later only IMAGE_TAG changes.
+# AUTH_MODE, OIDC_CLIENT_ID and ZITADEL_PROJECT_ID switch sign-in on (or
+# back off) once the provider runs and its console is set up.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,6 +19,22 @@ CADDY_IMAGE="caddy:2.11-alpine"
 
 # 24 random bytes as 48 hex characters: safe in a URL, in a shell and in JSON.
 secret() { openssl rand -hex 24; }
+
+# get_env NAME prints a value from .env ("" if absent).
+get_env() { grep "^$1=" .env | tail -1 | cut -d= -f2- || true; }
+
+# set_env NAME VALUE changes that line of .env, or adds it. Written to a new
+# file and moved over: never a half-written .env.
+set_env() {
+    (
+        umask 077
+        if grep -q "^$1=" .env; then
+            sed "s|^$1=.*|$1=$2|" .env > .env.new
+        else
+            { cat .env; printf '%s=%s\n' "$1" "$2"; } > .env.new
+        fi
+    ) && mv .env.new .env
+}
 
 if [ ! -f .env ]; then
     : "${DOMAIN:?first deploy: set DOMAIN (the portal's public name)}"
@@ -77,9 +97,60 @@ else
     for name in IMAGE_TAG IMAGE_PREFIX; do
         value="${!name:-}"
         if [ -n "$value" ] && grep -q "^${name}=" .env; then
-            # Written to a new file and moved over: never a half-written .env.
-            (umask 077; sed "s|^${name}=.*|${name}=${value}|" .env > .env.new) && mv .env.new .env
+            set_env "$name" "$value"
         fi
+    done
+fi
+
+# The identity provider: its settings are added once. Its secrets are made
+# here like the others, and the master key is never made twice: the
+# provider's database can only be read with the key it was created with.
+if [ -n "${AUTH_DOMAIN:-}" ] && ! grep -q '^ZITADEL_MASTERKEY=' .env; then
+    echo "== Add the identity provider ($AUTH_DOMAIN) to .env"
+    (
+        umask 077
+        cat >> .env <<ENV
+
+# The identity provider (docker-compose.identity.yml), added on $(date -u +%Y-%m-%dT%H:%M:%SZ).
+# Its public name. It must point to this server.
+AUTH_DOMAIN=${AUTH_DOMAIN}
+# Exactly 32 characters. NEVER change it: it encrypts what the provider
+# stores, and its database cannot be read with another key.
+ZITADEL_MASTERKEY=$(openssl rand -hex 16)
+# The first administrator: zitadel-admin@zitadel.${AUTH_DOMAIN}
+# This password works once: the provider asks for a new one at the first
+# sign-in. (The prefix gives it the capital and the symbol it must have.)
+ZITADEL_ADMIN_PASSWORD=Zv7-$(secret)
+ZITADEL_COOKIE_SECRET=$(secret)
+ZITADEL_DB_ADMIN_PASSWORD=$(secret)
+ZITADEL_DB_PASSWORD=$(secret)
+# Encrypts the portal's session cookie.
+SESSION_SECRET=$(secret)
+# token: nobody signs in, the portal is behind its password.
+# oidc: users sign in. Needs the two ids below, from the provider's console.
+AUTH_MODE=token
+OIDC_CLIENT_ID=
+ZITADEL_PROJECT_ID=
+ENV
+    )
+    set_env COMPOSE_FILE docker-compose.prod.yml:docker-compose.identity.yml
+fi
+
+# Switching sign-in on or off. Refused unless everything it needs is there:
+# a portal in "oidc" mode with no client would lock everybody out.
+# Checked BEFORE anything is written, so a refusal leaves .env as it was.
+if [ -n "${AUTH_MODE:-}${OIDC_CLIENT_ID:-}${ZITADEL_PROJECT_ID:-}" ]; then
+    grep -q '^ZITADEL_MASTERKEY=' .env || { echo "This server has no identity provider: deploy with AUTH_DOMAIN first. Nothing was changed." >&2; exit 1; }
+    case "${AUTH_MODE:-$(get_env AUTH_MODE)}" in
+        token) ;;
+        oidc)
+            for name in OIDC_CLIENT_ID ZITADEL_PROJECT_ID; do
+                [ -n "${!name:-$(get_env "$name")}" ] || { echo "AUTH_MODE=oidc needs $name. Nothing was changed." >&2; exit 1; }
+            done ;;
+        *) echo "AUTH_MODE must be token or oidc. Nothing was changed." >&2; exit 1 ;;
+    esac
+    for name in OIDC_CLIENT_ID ZITADEL_PROJECT_ID AUTH_MODE; do
+        if [ -n "${!name:-}" ]; then set_env "$name" "${!name}"; fi
     done
 fi
 
@@ -87,8 +158,9 @@ fi
 # given, so the file is the single source of every value.
 # From here on, Compose must read these from .env, not from this shell.
 unset DOMAIN OPERATOR_DOMAIN IMAGE_PREFIX IMAGE_TAG BIND_PREFIX HTTP_PORT HTTPS_PORT SITE_SCHEME
+unset AUTH_DOMAIN AUTH_MODE OIDC_CLIENT_ID ZITADEL_PROJECT_ID COMPOSE_FILE
 
-echo "== Running $(grep '^IMAGE_PREFIX=' .env | cut -d= -f2-) at tag $(grep '^IMAGE_TAG=' .env | cut -d= -f2-)"
+echo "== Running $(get_env IMAGE_PREFIX) at tag $(get_env IMAGE_TAG); files $(get_env COMPOSE_FILE); AUTH_MODE $(get_env AUTH_MODE)"
 
 if [ "${DEPLOY_SKIP_PULL:-0}" != 1 ]; then
     echo "== Pull the images"
@@ -99,7 +171,8 @@ echo "== Start, and wait until every service is healthy"
 # --wait returns when every service with a health check reports healthy,
 # and fails if one does not within the timeout. --remove-orphans stops
 # containers of services that are no longer in the file.
-if ! docker compose up --detach --remove-orphans --wait --wait-timeout 240; then
+# Seven minutes: the identity provider prepares its database the first time.
+if ! docker compose up --detach --remove-orphans --wait --wait-timeout 420; then
     echo "The stack did not become healthy. State and last lines of each service:" >&2
     docker compose ps >&2 || true
     docker compose logs --tail 20 >&2 || true
