@@ -156,7 +156,192 @@ services:
       retries: 10
       start_period: 5s
 
+  # ---------------------------------------------------------------------
+  # Identity provider (lesson 7.1). Optional: these four services exist only
+  # with "--profile auth" (make auth-up). A plain "docker compose up" does
+  # not start them, and nothing above depends on them yet.
+  #
+  # Adapted from the provider's own Compose guide. What differs: the public
+  # port (8081, ours uses 8080), a database user with fewer rights than the
+  # database's administrator, the first administrator's password passed on
+  # purpose, routes in a file instead of the Docker socket, and one network
+  # of its own.
+  # ---------------------------------------------------------------------
+
+  # The provider's own database. Not ours: another container, another
+  # volume, another network. Users and their password hashes live here, and
+  # no service of the vault can reach it.
+  zitadel-postgres:
+    profiles: [auth]
+    image: postgres:17.10-alpine
+    environment:
+      # The database's administrator. The provider uses it once, at first
+      # start, to create its own user and database.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${ZITADEL_DB_ADMIN_PASSWORD:-dev-zitadel-db-admin}
+      POSTGRES_DB: postgres
+    networks: [identity]
+    volumes:
+      - zitadel-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  # The provider itself: the OpenID Connect endpoints, the APIs, and the
+  # console (the administration pages).
+  zitadel-api:
+    profiles: [auth]
+    image: ghcr.io/zitadel/zitadel:v4.22.0
+    # Root inside the container, as in the guide: it writes the Login app's
+    # token into the shared volume below.
+    user: "0"
+    # start-from-init = prepare the database if it is new (init), write the
+    # first data (setup), then serve (start). The master key is read from
+    # the environment variable ZITADEL_MASTERKEY.
+    command: start-from-init --masterkeyFromEnv
+    environment:
+      # THE MASTER KEY. Exactly 32 characters. It encrypts the secrets the
+      # provider stores in its database (signing keys, client secrets, codes
+      # for the second factor). Lose it or change it, and those can no
+      # longer be read: choose it before the first start, then never touch it.
+      ZITADEL_MASTERKEY: ${ZITADEL_MASTERKEY:-DevOnlyMasterKeyOfExactly32Chars}
+
+      # The port the program listens on, inside the container.
+      ZITADEL_PORT: 8080
+      # The address people type: domain, port, and https or not. The provider
+      # writes it into every token it issues (the "issuer") and into every
+      # redirect. It must match the browser's address bar exactly, or
+      # sign-in fails. Here: http://localhost:8081.
+      ZITADEL_EXTERNALDOMAIN: localhost
+      ZITADEL_EXTERNALPORT: ${ZITADEL_PORT:-8081}
+      ZITADEL_EXTERNALSECURE: "false"
+      # The program itself speaks without TLS; in production a proxy in
+      # front of it would hold the certificate.
+      ZITADEL_TLS_ENABLED: "false"
+
+      # Where its database is, and two users. ADMIN is used once to create
+      # the database "zitadel" and the user below; USER is the one used
+      # afterwards, with rights on that database only.
+      ZITADEL_DATABASE_POSTGRES_HOST: zitadel-postgres
+      ZITADEL_DATABASE_POSTGRES_PORT: 5432
+      ZITADEL_DATABASE_POSTGRES_DATABASE: zitadel
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: postgres
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${ZITADEL_DB_ADMIN_PASSWORD:-dev-zitadel-db-admin}
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${ZITADEL_DB_PASSWORD:-dev-zitadel-db-user}
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
+
+      # The first administrator, created at the first start only (changing
+      # these later changes nothing). Login name: zitadel-admin@zitadel.localhost.
+      # The password needs a capital, a small letter, a digit and a symbol.
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${ZITADEL_ADMIN_PASSWORD:-Dev-admin-password-1}
+      # Do not force a new password at the first sign-in (a dev convenience).
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+
+      # The Login app is a separate program that calls this one. At the
+      # first start, the provider creates a machine user for it and writes
+      # that user's token (a "personal access token") into this file.
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /zitadel/bootstrap/login-client.pat
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: Automatically Initialized IAM_LOGIN_CLIENT
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+
+      # Send people who must sign in to the Login app (the new sign-in
+      # screens), and tell the provider where that app is.
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: http://localhost:${ZITADEL_PORT:-8081}/ui/v2/login/
+      ZITADEL_OIDC_DEFAULTLOGINURLV2: http://localhost:${ZITADEL_PORT:-8081}/ui/v2/login/login?authRequest=
+      ZITADEL_OIDC_DEFAULTLOGOUTURLV2: http://localhost:${ZITADEL_PORT:-8081}/ui/v2/login/logout?post_logout_redirect=
+      ZITADEL_SAML_DEFAULTLOGINURLV2: http://localhost:${ZITADEL_PORT:-8081}/ui/v2/login/login?samlRequest=
+    networks: [identity]
+    volumes:
+      - zitadel-bootstrap:/zitadel/bootstrap
+    depends_on:
+      zitadel-postgres:
+        condition: service_healthy
+    healthcheck:
+      # The program's own "am I ready?" command.
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+
+  # The sign-in screens (user name, password, second factor). A web app of
+  # its own, which asks the provider's API to do the actual checking.
+  zitadel-login:
+    profiles: [auth]
+    image: ghcr.io/zitadel/zitadel-login:v4.22.0
+    user: "0"
+    environment:
+      # How it reaches the API: directly, inside the Docker network.
+      ZITADEL_API_URL: http://zitadel-api:8080
+      # The path it is served under (see identity/proxy-routes.yml).
+      NEXT_PUBLIC_BASE_PATH: /ui/v2/login
+      # Its token for the API, written by the provider at first start.
+      ZITADEL_SERVICE_USER_TOKEN_FILE: /zitadel/bootstrap/login-client.pat
+      # Signs the cookie that remembers a sign-in in progress, so that a
+      # browser cannot forge or alter it. At least 32 characters.
+      ZITADEL_SESSION_COOKIE_SECRET: ${ZITADEL_COOKIE_SECRET:-dev-only-cookie-secret-of-at-least-32-chars}
+      # The provider finds "which site is this?" from the Host header. The
+      # app calls it by its internal name, so it says the public one.
+      CUSTOM_REQUEST_HEADERS: Host:localhost,X-Forwarded-Proto:http
+    networks: [identity]
+    volumes:
+      # Read only: it reads the token, it never writes it.
+      - zitadel-bootstrap:/zitadel/bootstrap:ro
+    depends_on:
+      zitadel-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/bin/sh", "-c", "node /app/healthcheck.mjs http://localhost:3000/ui/v2/login/healthy"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 20s
+
+  # The one door: http://localhost:8081. It sends each request to the
+  # provider or to the Login app (identity/proxy-routes.yml).
+  zitadel-proxy:
+    profiles: [auth]
+    image: traefik:v3.7.7
+    command:
+      - --providers.file.filename=/etc/traefik/routes.yml
+      - --entrypoints.web.address=:80
+      # /ping answers 200 when the proxy is up: used by the health check.
+      - --ping=true
+      - --ping.entrypoint=web
+    ports:
+      # Published on this machine only, not on the network.
+      - "127.0.0.1:${ZITADEL_PORT:-8081}:80"
+    networks: [identity]
+    volumes:
+      - ./identity/proxy-routes.yml:/etc/traefik/routes.yml:ro
+    depends_on:
+      zitadel-api:
+        condition: service_healthy
+      zitadel-login:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping", "--ping.entrypoint=web", "--entrypoints.web.address=:80"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+# The identity provider's own network. The vault's services stay on the
+# default one, and cannot reach the provider's database.
+networks:
+  identity:
+
 volumes:
   postgres-data:
   objectstore-data:
   vault-data:
+  # The identity provider's database, and the token it hands the Login app.
+  zitadel-postgres-data:
+  zitadel-bootstrap:

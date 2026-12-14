@@ -1,0 +1,62 @@
+# The routes of the identity provider's proxy (profile "auth" in
+# docker-compose.yml). One address, http://localhost:8081, is shared by two
+# programs; the proxy sends each request to the right one by its path.
+#
+# The provider's own guide gives these same routes as labels read through
+# the Docker socket. Here they are a file: the proxy then needs no access to
+# Docker itself, which would be far more power than routing four paths.
+#
+# When several routers match, the highest priority wins.
+http:
+  routers:
+    # "/" alone: the sign-in screen.
+    login-root:
+      entryPoints: [web]
+      rule: "Path(`/`)"
+      priority: 400
+      middlewares: [to-login]
+      service: login
+
+    # The Login app lives under this path.
+    login:
+      entryPoints: [web]
+      rule: "PathPrefix(`/ui/v2/login`)"
+      priority: 250
+      service: login
+
+    # A second name for the API: /api/... is the API's /...
+    api-alias:
+      entryPoints: [web]
+      rule: "PathPrefix(`/api`)"
+      priority: 200
+      middlewares: [strip-api]
+      service: api
+
+    # Everything else is the provider itself: the console (/ui/console), the
+    # OpenID Connect endpoints (/oauth/v2/..., /.well-known/...), its APIs.
+    everything-else:
+      entryPoints: [web]
+      rule: "PathPrefix(`/`)"
+      priority: 100
+      service: api
+
+  middlewares:
+    to-login:
+      replacePath:
+        path: /ui/v2/login/
+    strip-api:
+      stripPrefix:
+        prefixes: [/api]
+        forceSlash: false
+
+  services:
+    api:
+      loadBalancer:
+        servers:
+          # h2c is HTTP/2 without TLS. The console talks gRPC to the API,
+          # and gRPC needs HTTP/2 all the way to the program.
+          - url: "h2c://zitadel-api:8080"
+    login:
+      loadBalancer:
+        servers:
+          - url: "http://zitadel-login:3000"
