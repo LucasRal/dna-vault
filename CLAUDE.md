@@ -43,7 +43,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | --- | --- |
 | `make test` | Runs the Rust, Go and portal (Vitest) tests |
 | `make test-integration` | Starts PostgreSQL and runs the Go tests that need a real database |
-| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, validates `api/openapi.yaml`, runs `tsc` and `eslint` on the portal, and checks `docker-compose.prod.yml` |
+| `make lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `go vet`, `gofmt`, validates `api/openapi.yaml`, runs `tsc` and `eslint` on the portal, and checks `docker-compose.prod.yml` and the `auth` profile of `docker-compose.yml` |
 | `make fmt` | Formats Rust and Go code |
 | `make e2e` | Runs `scripts/e2e.sh`: starts the stack in Docker on its own ports and checks it end to end |
 | `make e2e-ui` | Runs `scripts/e2e-ui.sh`: starts the stack and drives the portal and the operator page in a real browser (Playwright, `portal/e2e/`) |
@@ -52,6 +52,7 @@ The full plan is in `docs/plan.md`. Block specs are in `docs/specs/`.
 | `scripts/name-check.sh` | Searches tracked files, git history and built images for the words in `.forbidden-words` (yours, gitignored); `make lint` runs it when that file exists. It never prints the words |
 | `make images IMAGE_PREFIX=...` | Builds the four images for `linux/amd64` and `linux/arm64` and pushes them to the registry (`PUSH=` builds without pushing) |
 | `scripts/deploy.sh <ssh-host>` | Deploys `docker-compose.prod.yml` to one Linux server; `scripts/smoke.sh <url>` checks it from outside. Steps in `docs/deploy.md` |
+| `make auth-up` / `make auth-down` | Starts or stops the identity provider (Compose profile `auth`, four containers of its own) at `http://localhost:8081`; nothing else uses it yet. Notes in `docs/learning/identity-notes.md` |
 | `docker compose up -d --build` | Starts PostgreSQL, the object store, the API, the codec worker, the lab and the portal (settings from `.env`, see `.env.example`) |
 
 ## Non-negotiable rules
