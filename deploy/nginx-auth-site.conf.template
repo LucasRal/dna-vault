@@ -1,0 +1,29 @@
+# nginx site for the identity provider, on a server where nginx already owns
+# ports 80 and 443. A file of its own, next to the vault's: certbot edits
+# each site file once, and a new name must not disturb the first two.
+#
+# Like the vault's site, it forwards to the stack's own proxy on the loopback
+# address, with the Host header unchanged: that proxy routes by name.
+#
+# Rendered by deploy/server-nginx.sh: ${AUTH_DOMAIN} and ${PROXY_PORT} are
+# replaced; nginx's own $variables are left alone.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${AUTH_DOMAIN};
+
+    location / {
+        proxy_pass http://127.0.0.1:${PROXY_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # The provider's answers carry long headers (cookies, tokens in
+        # redirects): more room than nginx's default 4k.
+        proxy_buffer_size 16k;
+        proxy_buffers 8 16k;
+        proxy_read_timeout 60s;
+    }
+}
