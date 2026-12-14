@@ -29,6 +29,8 @@ else
     export S3_BUCKET=packages S3_ACCESS_KEY=e2e-key S3_SECRET_KEY=e2e-secret
     export CUSTOMER_TOKEN=e2e-ui-customer-token MAX_UPLOAD_MB=1
     export LAB_TOKEN=e2e-ui-lab-token OPERATOR_PASSWORD=e2e-ui-operator-password LAB_POLL_INTERVAL=1s LAB_PRINT_DURATION=4s
+    # Nobody signs in during this run, whatever the local .env says.
+    export AUTH_MODE=token
 
     cleanup() {
         status=$?

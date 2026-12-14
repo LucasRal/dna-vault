@@ -30,6 +30,9 @@ export LAB_PRINT_DURATION=2s
 # A failed package keeps its files for 24 hours by default. Two minutes here,
 # so that the last step can watch them go.
 export FAILED_RETENTION=2m
+# Nobody signs in during this run, whatever the local .env says: Compose
+# reads .env for every setting that is not exported here.
+export AUTH_MODE=token
 
 API="http://127.0.0.1:${API_PORT}"
 S3="http://127.0.0.1:${S3_PORT}"
@@ -647,13 +650,16 @@ step "Nobody signs in by default: the sign-in routes do not exist (AUTH_MODE=tok
 STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/")"
 [ "$STATUS" = 200 ] || fail "the home page answered $STATUS without a session, want 200"
 [ "$(curl -sS "$PORTAL/auth/me")" = '{"mode":"token"}' ] || fail "/auth/me does not say token mode: $(curl -sS "$PORTAL/auth/me")"
-for route in login callback debug; do
+for route in login register callback debug; do
     STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/auth/$route")"
     [ "$STATUS" = 404 ] || fail "/auth/$route answered $STATUS in token mode, want 404"
 done
 STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$PORTAL/auth/logout")"
 [ "$STATUS" = 404 ] || fail "POST /auth/logout answered $STATUS in token mode, want 404"
-echo "pages open without a session; /auth/me says token; login, callback, debug and logout answer 404"
+# The welcome page (sign in / create account) has no reason to exist: it goes home.
+WHERE="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$PORTAL/welcome")"
+[ "$WHERE" = "303 $PORTAL/" ] || fail "/welcome answered '$WHERE' in token mode, want a 303 to the home page"
+echo "pages open without a session; /auth/me says token; login, register, callback, debug and logout answer 404; /welcome goes home"
 
 step "The customer token is nowhere in what the portal sends to browsers"
 # Every file the portal can serve to a browser: the page and its scripts.
