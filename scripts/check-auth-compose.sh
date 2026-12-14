@@ -71,12 +71,16 @@ for name, s in services.items():
         fail(f"{name} must be on {sorted(want[name])}, got {sorted(nets)}")
     if name not in auth and "identity" in nets:
         fail(f"{name} is on the identity network")
-    if "identity-door" in nets and name not in ("zitadel-proxy", "portal"):
-        fail(f"{name} is on the identity-door network; only the proxy and the portal may")
+    # The portal signs users in; the api fetches the keys to check tokens.
+    if "identity-door" in nets and name not in ("zitadel-proxy", "portal", "api"):
+        fail(f"{name} is on the identity-door network; only the proxy, the portal and the api may")
 
 portal = services["portal"]["environment"]
 if portal.get("AUTH_MODE") != "token":
     fail(f"AUTH_MODE must default to token, got {portal.get('AUTH_MODE')!r}")
+api = services["api"]["environment"]
+if api.get("AUTH_MODE") != "token":
+    fail(f"the api's AUTH_MODE must default to token, got {api.get('AUTH_MODE')!r}")
 if len(portal.get("SESSION_SECRET", "")) < 32:
     fail("the default session secret is shorter than 32 characters")
 

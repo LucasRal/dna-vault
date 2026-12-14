@@ -151,6 +151,9 @@ services:
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:?set CUSTOMER_TOKEN}
       # Still no address of the lab (rule 2).
       LAB_TOKEN: ${LAB_TOKEN:?set LAB_TOKEN}
+      # Nobody signs in on the server yet (see the portal): written out, so
+      # that the api and the portal cannot disagree here by accident.
+      AUTH_MODE: token
     # PRODUCTION (5): the api is the one service on both inner networks. It
     # is not on `edge`: the proxy has no route to it, so no public URL can
     # ever lead to the api, whatever is written in the Caddyfile.
