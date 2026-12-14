@@ -11,7 +11,10 @@
 #   4. Every secret is required. There is no default to fall back to.
 #   5. Three networks, so a service can reach only what it needs.
 #   6. Services restart by themselves, and their logs cannot fill the disk.
-#   7. The portal is behind a password, because it has no login of its own.
+#   7. The portal is behind a password, until users sign in (AUTH_MODE).
+#   8. The identity provider is optional: a second file,
+#      docker-compose.identity.yml, read together with this one. It has its
+#      own database and networks, and is reached through the same one door.
 #
 # This is a separate file, not an override of docker-compose.yml: an override
 # can add settings but cannot easily take away the development file's
@@ -70,6 +73,11 @@ services:
       # PRODUCTION (7): see deploy/Caddyfile.
       PORTAL_USER: ${PORTAL_USER:-demo}
       PORTAL_PASSWORD_HASH: ${PORTAL_PASSWORD_HASH:?set PORTAL_PASSWORD_HASH (scripts/deploy.sh generates it)}
+      # PRODUCTION (8): the identity provider's public name, and whether
+      # users sign in. With "oidc" the proxy stops asking for the portal's
+      # password: the sign-in is the door.
+      AUTH_DOMAIN: ${AUTH_DOMAIN:-auth.invalid}
+      AUTH_MODE: ${AUTH_MODE:-token}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # The certificates and their private keys. Kept in a volume so that a
@@ -77,7 +85,8 @@ services:
       # gives per week.
       - caddy-data:/data
       - caddy-config:/config
-    networks: [edge]
+    # identity-edge: to forward the provider's public name to its proxy.
+    networks: [edge, identity-edge]
     depends_on:
       portal:
         condition: service_healthy
@@ -151,13 +160,22 @@ services:
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN:?set CUSTOMER_TOKEN}
       # Still no address of the lab (rule 2).
       LAB_TOKEN: ${LAB_TOKEN:?set LAB_TOKEN}
-      # Nobody signs in on the server yet (see the portal): written out, so
-      # that the api and the portal cannot disagree here by accident.
-      AUTH_MODE: token
+      # Who may use the customer routes: "token" (the default: the shared
+      # CUSTOMER_TOKEN, behind the proxy's password) or "oidc" (signed-in
+      # users). Read from the server's .env, and the same setting switches
+      # the portal and the proxy's password door, so the three agree.
+      AUTH_MODE: ${AUTH_MODE:-token}
+      # The provider's public address, as written in every token.
+      OIDC_ISSUER: https://${AUTH_DOMAIN:-auth.invalid}
+      # Where this service reaches the provider: its proxy, on a network
+      # that holds nothing else of the provider.
+      OIDC_INTERNAL_URL: http://zitadel-proxy
+      ZITADEL_PROJECT_ID: ${ZITADEL_PROJECT_ID:-}
     # PRODUCTION (5): the api is the one service on both inner networks. It
     # is not on `edge`: the proxy has no route to it, so no public URL can
     # ever lead to the api, whatever is written in the Caddyfile.
-    networks: [data, app]
+    # identity-door: to fetch the provider's public keys.
+    networks: [data, app, identity-door]
     depends_on:
       postgres:
         condition: service_healthy
@@ -231,11 +249,22 @@ services:
     environment:
       API_URL: http://api:8080
       CUSTOMER_TOKEN: ${CUSTOMER_TOKEN}
-      # Nobody signs in on the server yet: the proxy's password is the
-      # door. Written out, not read from .env, so that sign-in cannot be
-      # switched on here by accident before it is deployed on purpose.
-      AUTH_MODE: token
-    networks: [app, edge]
+      # PRODUCTION (8): see the api. In "oidc" mode the portal refuses to
+      # serve without the settings below; in "token" mode it ignores them.
+      AUTH_MODE: ${AUTH_MODE:-token}
+      OIDC_ISSUER: https://${AUTH_DOMAIN:-auth.invalid}
+      OIDC_INTERNAL_URL: http://zitadel-proxy
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      ZITADEL_PROJECT_ID: ${ZITADEL_PROJECT_ID:-}
+      # The address in the browser's bar: always https on a server, so the
+      # session cookie is marked Secure.
+      PORTAL_URL: https://${DOMAIN}
+      # Encrypts the session cookie. Generated on the server.
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      # The page that shows decoded tokens is for learning on a laptop.
+      AUTH_DEBUG: "false"
+    networks: [app, edge, identity-door]
     depends_on:
       api:
         condition: service_healthy
@@ -260,11 +289,25 @@ services:
 # `internal: true` also removes the way out: a container that is only on
 # internal networks cannot open a connection to the internet. The database
 # and the object store have no reason to.
+#
+# PRODUCTION (8): two more, towards the identity provider. Without
+# docker-compose.identity.yml they lead nowhere.
+#
+#   identity-edge   caddy and the provider's proxy: the public way in.
+#   identity-door   the portal, the api and the provider's proxy: how the
+#                   vault's servers fetch keys and exchange codes.
+#
+# Two doors and not one, because caddy and the api must never share a
+# network (see the api).
 networks:
   edge:
   app:
     internal: true
   data:
+    internal: true
+  identity-edge:
+    internal: true
+  identity-door:
     internal: true
 
 volumes:
