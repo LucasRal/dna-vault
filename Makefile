@@ -7,7 +7,7 @@ GO_MODULES := api lab
 # same rules. npx downloads it on first use and keeps it in npm's cache.
 OPENAPI_LINT := npx --yes @redocly/cli@2.91.0 lint --config api/redocly.yaml
 
-.PHONY: test test-integration lint fmt e2e e2e-ui demo demo-check images
+.PHONY: test test-integration lint fmt e2e e2e-ui demo demo-check images auth-up auth-down
 
 # The portal's dependencies. This target is a real folder, so make runs
 # `npm ci` only when it is missing or older than the lock file.
@@ -51,6 +51,8 @@ lint: portal/node_modules
 	@if [ -f .forbidden-words ]; then ./scripts/name-check.sh; fi
 	@# The production Compose file: resolved, not started.
 	./scripts/check-prod-compose.sh
+	@# The identity provider's profile in the local Compose file: same.
+	./scripts/check-auth-compose.sh
 
 fmt:
 	cd codec && cargo fmt
@@ -99,3 +101,18 @@ images:
 	$(BUILDX) -t $(IMAGE_PREFIX)-lab:$(IMAGE_TAG) -f lab/Dockerfile .
 	$(BUILDX) -t $(IMAGE_PREFIX)-portal:$(IMAGE_TAG) portal
 	@echo "Images at tag $(IMAGE_TAG): $(IMAGE_PREFIX)-{api,worker,lab,portal}"
+
+# The identity provider (lesson 7.1). It is optional and separate: these two
+# targets touch its four containers and nothing else.
+AUTH_SERVICES = zitadel-proxy zitadel-login zitadel-api zitadel-postgres
+
+# Naming the proxy is enough: Compose starts what it depends on. Without a
+# service name, "--profile auth up" would start the whole vault as well.
+auth-up:
+	docker compose --profile auth up -d --wait zitadel-proxy
+	@./scripts/auth-info.sh
+
+# Stops and removes the containers. The volumes stay: the next auth-up finds
+# the same users and settings. To start from nothing, see docs/learning/identity-notes.md.
+auth-down:
+	docker compose --profile auth rm --stop --force $(AUTH_SERVICES)
