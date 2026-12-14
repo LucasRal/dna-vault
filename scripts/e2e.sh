@@ -640,6 +640,21 @@ STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/packages/$ID4")"
 [ "$STATUS" = 200 ] || fail "the package's page answered $STATUS"
 echo "list, package, events and page answer; a bad id 400; no download for a package that is not restored"
 
+step "Nobody signs in by default: the sign-in routes do not exist (AUTH_MODE=token)"
+# The pages open with no session, the header is told "token mode", and the
+# routes of the sign-in answer 404. Checked on the built image, because a
+# route's answer can be frozen when the image is built.
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/")"
+[ "$STATUS" = 200 ] || fail "the home page answered $STATUS without a session, want 200"
+[ "$(curl -sS "$PORTAL/auth/me")" = '{"mode":"token"}' ] || fail "/auth/me does not say token mode: $(curl -sS "$PORTAL/auth/me")"
+for route in login callback debug; do
+    STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$PORTAL/auth/$route")"
+    [ "$STATUS" = 404 ] || fail "/auth/$route answered $STATUS in token mode, want 404"
+done
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$PORTAL/auth/logout")"
+[ "$STATUS" = 404 ] || fail "POST /auth/logout answered $STATUS in token mode, want 404"
+echo "pages open without a session; /auth/me says token; login, callback, debug and logout answer 404"
+
 step "The customer token is nowhere in what the portal sends to browsers"
 # Every file the portal can serve to a browser: the page and its scripts.
 FOUND="$(docker compose exec -T portal sh -c "grep -rl -- '$CUSTOMER_TOKEN' /app/.next /app/server.js | wc -l" | tr -d '[:space:]')"
