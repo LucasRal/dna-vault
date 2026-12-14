@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { UserMenu } from "@/components/user-menu";
+
 export function SiteHeader() {
   return (
     <header className="border-b bg-card">
@@ -9,7 +11,9 @@ export function SiteHeader() {
           <img src="/icon.svg" alt="" className="size-7" />
           <span className="text-base font-semibold tracking-tight">DNA vault</span>
         </Link>
-        <span className="ml-auto text-sm text-muted-foreground">Demo</span>
+        <div className="ml-auto">
+          <UserMenu />
+        </div>
       </div>
     </header>
   );
